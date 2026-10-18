@@ -1,0 +1,1796 @@
+
+❯ read docs/assignment.md. i want to inspect dataset before choosing the
+  architecture. create and run small py profiling script for the file in data
+  directory. check row and column counts, year/county coverage, missing-value
+  markers, and numeric formatting. focus most importantly on loan_amount,
+  loan_type, action_taken, and all denial-reason columns, including repeated
+  reasons within a row. keep the source data unchanged. summarize what you
+  actually find and distinguish observations from assumptions. don’t build the
+  app yet
+
+  Read 1 file, ran 2 shell commands (ctrl+o to expand)
+
+⏺ pandas isn't installed and requirements.txt is empty. I'll use only the
+  standard library so nothing changes in your environment. First I'll look at
+  the header and a few rows.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Write(scripts/profile_data.py)
+  ⎿  Wrote 255 lines to scripts/profile_data.py
+       1 """Read-only profiling of the HMDA CSV in data/raw. Standard lib
+         rary only.
+       2
+       3 Usage: python3 -I scripts/profile_data.py [path/to/file.csv]
+       4 """
+       6 import re
+       7 import statistics
+       8 import sys
+       9 from collections import Counter, defaultdict
+      10 from pathlib import Path
+     … +297 lines (ctrl+o to expand)
+
+  Read 1 file, ran 1 shell command (ctrl+o to expand)
+
+⏺ The main profile is complete. Before reporting, I'll verify the reason codes
+  for non-denied rows, check if denied rows include codes 10 or 1111, review the
+  DTI text values, and confirm whether the 343 duplicates are exact matches.
+  · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I profiled the whole file with a standard-library-only script,
+  scripts/profile_data.py. It's read-only and data/raw is untouched. I didn't
+  install anything, and requirements.txt is still empty. I haven't built any
+  app. The full report is at /private/tmp/claude-501/-Users-azizzeynalli-hmda-te
+  xt-to-sql/596ec647-2f65-41ee-b645-9e3b401efefb/scratchpad/profile.txt. I read
+  the assignment too: it asks for natural-language-to-query with validation,
+  graceful refusal, edge-case handling and an honest evaluation.
+
+  Observations
+
+  Shape and coverage
+  - The file has 208,881 data rows and 99 columns, and every row has the right
+    field count.
+  - activity_year is 2024 for every row.
+  - There are two counties: Los Angeles (06037) with 199,965 rows and Santa
+    Barbara (06083) with 8,916. County maps one-to-one to derived_msa-md (31084
+    and 42200).
+  - 38 column names contain a hyphen, such as denial_reason-1 and
+    open-end_line_of_credit, so SQL will need them quoted.
+  - 294 groups of rows are fully identical, which makes 343 extra copies. The
+    largest group has 18 copies.
+
+  Missing-value markers
+  - There is no single marker. I found NA, Exempt, 1111 and empty strings,
+    depending on the column.
+  - 1111 is the HMDA "exempt" code. It appears in income (6 rows),
+    denial_reason-1 and several flag columns.
+  - NA is a literal string in numeric columns.
+  - 61 rows have state_code = NA, though their county code is populated. 486
+    rows have census_tract = NA.
+
+  loan_amount
+  - It is always populated and always parses, with no zeros or negatives.
+  - Most values look like 1105000.0. 297 rows use scientific notation, such as
+    1.0805E7. Those are exactly the rows of $10M or more.
+  - Every value is a multiple of $5,000, with no fractions. The minimum is
+    $5,000 and the median $425,000.
+  - The maximum is $438,005,000, and 1,003 rows are at $5M or more.
+  - Mean loan amount depends heavily on which actions you include, because the
+    median is $205,000 for denied applications and $565,000 for purchased loans.
+
+  loan_type
+  - It is clean, with codes 1 (181,368 rows), 2 (22,288), 3 (5,196) and 4 (29).
+    It holds only numeric codes, not labels.
+  - Type 4 has only 29 rows, so averages for it are noisy.
+
+  action_taken
+  - It is clean, with codes 1 to 8 only. Originated (1) is 47.8%, denied (3) is
+    19.1% and withdrawn (4) is 14.2%.
+  - Code 7 (preapproval denied) has 102 rows and code 8 has 439.
+
+  Denial reasons
+  - The four columns hold the codes 1 to 9, plus 10 (not applicable) and 1111
+    (exempt). Slots 2 to 4 use an empty string when unused, but slot 1 is never
+    empty.
+  - In denial reason 1, 10 appears on 168,123 rows. Those are all non-denied
+    rows (actions 1, 2, 4, 5, 6 and 8).
+  - Of the 39,950 denied rows (actions 3 and 7), 157 have 1111 in slot 1 and no
+    real reason. That is 156 for action 3 and 1 for action 7. The other 39,793
+    have at least one real reason.
+  - 1111 also appears on 808 non-denied rows. Together with the 157 denied ones,
+    that makes 965.
+  - The code 10 never appears alongside another reason.
+  - Denied rows carry 1 to 4 reasons. Action 3 has 32,328 with one reason, 6,176
+    with two, 1,145 with three and 199 with four.
+  - The same code never repeats within a row. The check found zero rows with a
+    repeated code.
+  - 11 action-3 rows have an empty slot before a filled one, such as
+    ['1','','9','']. Reasons are therefore not always packed left.
+  - Because of that, counting reasons from slot 1 alone undercounts. Code 1
+    (debt-to-income) appears in 17,153 rows overall (15,939 of them in slot 1),
+    and 9 (other) in 5,954 (3,871 in slot 1).
+
+  Other numeric formatting
+  - debt_to_income_ratio mixes bucket text and numbers. 59,924 values are bucket
+    strings such as 50%-60%, >60% and <20%. 70,153 are plain integers, and the
+    rest are NA or Exempt.
+  - interest_rate and loan_to_value_ratio mix integers (7), decimals (7.375) and
+    trailing-zero forms (95.00000).
+  - income is an integer in thousands, per the HMDA spec. The file itself
+    doesn't say so, but the first row has 296 against a $1.1M loan.
+
+  Assumptions (not verified from the file)
+
+  - Code meanings: I used the HMDA data dictionary labels from memory for
+    loan_type, action_taken and denial codes, such as 1 = Conventional and 3 =
+    Denied. The data has only numbers. Please confirm them against the
+    dictionary you were given.
+  - The 343 duplicates: They could be genuine separate applications that look
+    identical, or they could be extract artifacts. The file has no ID column to
+    tell them apart, so I can't say which.
+  - Why 1111 sits on denied rows: I assume it means the lender was exempt from
+    reporting reasons.
+  - income units and the DTI buckets: I assumed income is in thousands. I
+    haven't looked at how the DTI buckets relate to the plain integers.
+
+  Architecture implications
+
+  - Load the file into a typed store (e.g. SQLite or DuckDB) with NA/Exempt/1111
+    converted to real NULLs. Keep the raw file as is.
+  - The denial reasons should be unpivoted into a long table of application and
+    reason, with 10 and 1111 excluded from "main reasons". A question like "what
+    were the main denial reasons" is then one clean query, and the
+    repeated-reason and gap cases take care of themselves.
+  - Code labels need a lookup table, so answers can say "Denied" instead of 3.
+  - "Average loan amount" is ambiguous, because it depends on which actions to
+    include and on the extreme outliers (the median is $425,000 against a mean
+    of $603,000). The system should state its choice or ask.
+  - Whether to dedupe the 343 rows is a design decision for you to make.
+
+❯ verify profiling findings against the 2024 HMDA documentation: https://ffiec.
+  cfpb.gov/documentation/publications/loan-level-datasets/lar-data-fields
+
+  Especially income=1111 and loan-amount rounding. Make missing-value checks
+  column-specific, update the script and save corrected report with sources in
+  docs/data-profile.txt. keep all rows and source data unchanged. don’t build
+  the app yet.
+
+⏺ Fetch(https://ffiec.cfpb.gov/documentation/publications/loan-level-datasets/la
+       r-data-fields)
+  ⎿  Received 112.5KB (200 OK)
+
+⏺ Fetch(https://ffiec.cfpb.gov/documentation/publications/loan-level-datasets/la
+       r-data-fields)
+  ⎿  Received 112.5KB (200 OK)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The data-fields page doesn't document a rounding rule, but the loan amounts
+  clearly follow a 5,000-modulo-10,000 pattern, contradicting my earlier
+  assumption. I'll check other FFIEC/CFPB pages for the rounding rule and the
+  meaning of the income value 1111. · summary
+
+⏺ Fetch(https://ffiec.cfpb.gov/documentation/publications/loan-level-datasets)
+  ⎿  Received 0 bytes (404 Not Found)
+
+⏺ Web Search("HMDA Filing Instructions Guide 2024 income "1111" exempt "NA"
+            gross annual income reporting")
+  ⎿  Did 1 search in 6s
+
+⏺ Web Search("HMDA modified LAR public data loan amount rounded midpoint $10,000
+            interval income rounded to nearest thousand")
+  ⎿  Did 1 search in 7s
+
+⏺ Fetch(https://ffiec.cfpb.gov/documentation/publications/modified-lar/resources
+       /using-mlar-data)
+  ⎿  Received 38.3KB (200 OK)
+
+⏺ Fetch(https://files.ffiec.cfpb.gov/documentation/2024-hmda-fig.pdf)
+  ⎿  Received 1.1MB (200 OK)
+
+⏺ The PDF was saved locally, so I'll extract its text myself.
+
+  Ran 6 shell commands (ctrl+o to expand)
+
+⏺ I've corrected two earlier mistakes: loan_amount isn't exact in this file, and
+  income=1111 isn't a documented missing-value marker. Now rewriting the script
+  with accurate per-column missing-value rules and a sources section. · summary
+
+⏺ Write(scripts/profile_data.py)
+  ⎿  Added 284 lines, removed 146 lines
+       1  """Read-only profiling of the HMDA CSV in data/raw. Standard li
+          brary only.
+       2  
+       3 -Usage: python3 -I scripts/profile_data.py [path/to/file.csv]   
+       3 +Usage: python3 -I scripts/profile_data.py [path/to/file.csv] > 
+         +docs/data-profile.txt                                          
+       4 +                                                               
+       5 +The source file is only opened for reading; no rows are dropped
+         +, deduplicated or rewritten.                                   
+       6 +Findings are tagged [OBSERVED] (counted from the file), [DOCUME
+         +NTED] (stated in the cited                                     
+       7 +FFIEC/CFPB documentation) or [ASSUMPTION] (not established by e
+         +ither).                                                        
+       8  """
+       9  import csv
+      10  import re
+     ...
+      16  DEFAULT = Path(__file__).resolve().parent.parent / "data" / "ra
+          w" / "county_06037-06083.csv"
+      17  PATH = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT
+      18  
+      15 -# Strings that might mean "missing" in HMDA extracts. Checked c
+         -ase-insensitively after strip.                                 
+      16 -MARKERS = {"": "<empty>", "na": "NA", "n/a": "N/A", "exempt": "
+         -Exempt", "null": "null",                                       
+      17 -           "none": "none", "nan": "nan", "-": "-", "?": "?", "1
+         -111": "1111(HMDA exempt code)"}                                
+      19 +# --- Column-specific missing-value rules ---------------------
+         +--------------------------------                               
+      20 +# Each rule lists the tokens that are a *legitimate* "no value"
+         + for that column. Anything else                                
+      21 +# that looks like a marker (NA / Exempt / 1111 / empty / null-i
+         +sh) is reported as UNEXPECTED.                                 
+      22 +# Source tags: FIG = 2024 HMDA Filing Instructions Guide (what 
+         +filers may enter);                                             
+      23 +# PUB = FFIEC public-dataset field page / MLAR page (derived or
+         + modified public fields);                                      
+      24 +# OBS = no documentation found for this exact column; the allow
+         +ance is inferred from the data.                                
+      25 +NA_EXEMPT = {"NA", "Exempt"}                                   
+      26 +RULES = {}                                                     
+      27  
+      19 -NUM_PATTERNS = [                                               
+      20 -    ("int", re.compile(r"^-?\d+$")),                           
+      21 -    ("decimal", re.compile(r"^-?\d+\.\d+$")),                  
+      22 -    ("decimal_trailing_.0", re.compile(r"^-?\d+\.0+$")),       
+      23 -    ("scientific", re.compile(r"^-?\d+(\.\d+)?[eE][+-]?\d+$")),
+      24 -    ("has_comma", re.compile(r"\d,\d")),                       
+      25 -    ("has_$_or_%", re.compile(r"[$%]")),                       
+      26 -    ("range_like(e.g. 25-34, <9, >62)", re.compile(r"^[<>]?\d+(
+         --\d+)?$|^[<>]\d+")),                                           
+      27 -]                                                              
+      28  
+      29 +def rule(cols, allowed, source, note=""):                      
+      30 +    for c in cols:                                             
+      31 +        RULES[c] = (set(allowed), source, note)                
+      32 +                                                               
+      33 +                                                               
+      34 +rule(["rate_spread", "total_loan_costs", "total_points_and_fees
+         +", "origination_charges",                                      
+      35 +      "interest_rate", "prepayment_penalty_term", "debt_to_inco
+         +me_ratio",                                                     
+      36 +      "loan_to_value_ratio", "loan_term", "intro_rate_period", 
+         +"property_value",                                              
+      37 +      "multifamily_affordable_units"], NA_EXEMPT, "FIG: 'NA' if
+         + not applicable; 'Exempt' if not reporting")                   
+      38 +rule(["discount_points", "lender_credits"], NA_EXEMPT | {""}, "
+         +FIG: NA / Exempt; blank when none paid/given",                 
+      39 +     "FIG says leave the field blank if no points were paid / n
+         +o credits given")                                              
+      40 +rule(["income"], {"NA"}, "FIG: number (thousands) or 'NA' only;
+         + no Exempt / 1111 option",                                     
+      41 +     "1111 is NOT a documented income marker")                 
+      42 +rule(["census_tract"], {"NA"}, "FIG: 'NA' if tract not applicab
+         +le")                                                           
+      43 +rule(["state_code", "conforming_loan_limit", "applicant_age_abo
+         +ve_62", "co-applicant_age_above_62"],                          
+      44 +     {"NA"}, "PUB: derived fields, 'NA' when not derivable")   
+      45 +rule(["reverse_mortgage", "open-end_line_of_credit", "business_
+         +or_commercial_purpose",                                        
+      46 +      "negative_amortization", "interest_only_payment", "balloo
+         +n_payment",                                                    
+      47 +      "other_nonamortizing_features", "manufactured_home_secure
+         +d_property_type",                                              
+      48 +      "manufactured_home_land_property_interest", "applicant_cr
+         +edit_score_type",                                              
+      49 +      "co-applicant_credit_score_type", "submission_of_applicat
+         +ion",                                                          
+      50 +      "initially_payable_to_institution", "aus-1"], {"1111"}, "
+         +FIG: Code 1111 = Exempt")                                      
+      51 +rule(["aus-2", "aus-3", "aus-4", "aus-5"], {""}, "FIG: unused r
+         +epeating slots left blank")                                    
+      52 +rule(["denial_reason-1"], {"1111"}, "FIG: Code 10 = N/A and 111
+         +1 = Exempt are real codes, slot 1 never blank")                
+      53 +rule(["denial_reason-2", "denial_reason-3", "denial_reason-4"],
+         + {""},                                                         
+      54 +     "FIG: 'leave remaining Reason for Denial fields blank'")  
+      55 +rule([f"{p}_{k}-{i}" for p in ("applicant", "co-applicant") for
+         + k in ("ethnicity", "race")                                    
+      56 +      for i in range(2, 6)], {""}, "FIG: remaining repeating fi
+         +elds left blank")                                              
+      57 +rule(["applicant_ethnicity-1", "co-applicant_ethnicity-1", "app
+         +licant_race-1", "co-applicant_race-1"],                        
+      58 +     {""}, "OBS: slot 1 should hold a code (FIG), blanks are un
+         +expected but few")                                             
+      59 +rule(["tract_owner_occupied_units", "tract_one_to_four_family_h
+         +omes"], {"1111"},                                              
+      60 +     "OBS: 1111 appears here; not found in the FIG sections rea
+         +d (tract fields are FFIEC census data)")                       
+      61 +                                                               
+      62 +SUSPICIOUS = {"", "na", "n/a", "null", "none", "nan", "-", "?",
+         + "exempt", "1111", "8888", "9999"}                             
+      63 +                                                               
+      64  DENIAL_COLS = [f"denial_reason-{i}" for i in range(1, 5)]
+      65  KEY_NUMERIC = ["loan_amount", "income", "property_value", "inte
+          rest_rate",
+      66                 "loan_to_value_ratio", "debt_to_income_ratio", "
+          loan_term"]
+      67 +DTI_BUCKETS = {"<20%", "20%-<30%", "30%-<36%", "50%-60%", ">60%
+         +"}                                                             
+      68  
+      69  
+      70  def classify(v):
+      71      s = v.strip()
+      36 -    for name, pat in NUM_PATTERNS:                             
+      37 -        if name in ("int", "decimal", "decimal_trailing_.0", "s
+         -cientific") and pat.match(s):                                  
+      38 -            if name == "decimal" and re.match(r"^-?\d+\.0+$", s
+         -):                                                             
+      39 -                continue                                       
+      40 -            return name                                        
+      41 -        if name not in ("int", "decimal", "decimal_trailing_.0"
+         -, "scientific") and pat.search(s):                             
+      42 -            return name                                        
+      72 +    if re.match(r"^-?\d+$", s):                                
+      73 +        return "int"                                           
+      74 +    if re.match(r"^-?\d+\.0+$", s):                            
+      75 +        return "decimal_trailing_.0"                           
+      76 +    if re.match(r"^-?\d+\.\d+$", s):                           
+      77 +        return "decimal"                                       
+      78 +    if re.match(r"^-?\d+(\.\d+)?[eE][+-]?\d+$", s):            
+      79 +        return "scientific"                                    
+      80 +    if re.search(r"[<>%]", s):                                 
+      81 +        return "bucket_text"                                   
+      82      return "non_numeric_text"
+      83  
+      84  
+     ...
+       93  def main():
+       94      raw = PATH.read_bytes()[:4]
+       95      bom = raw[:3] == b"\xef\xbb\xbf"
+       57 -    print(f"file: {PATH}\nsize: {PATH.stat().st_size:,} bytes;
+          - first bytes: {raw!r} (BOM={bom})")                           
+       96 +    print("HMDA 2024 (Los Angeles + Santa Barbara) - DATA PROF
+          +ILE")                                                         
+       97 +    print("Generated by scripts/profile_data.py. Source file i
+          +s read-only; no rows modified or dropped.")                   
+       98 +    print("Tags: [OBSERVED] counted from file | [DOCUMENTED] s
+          +tated in cited docs | [ASSUMPTION] unverified")               
+       99 +    print(f"\nfile: {PATH.name}  size: {PATH.stat().st_size:,}
+          + bytes  BOM={bom}")                                           
+      100  
+      101      with PATH.open(newline="", encoding="utf-8") as f:
+      102          reader = csv.reader(f)
+     ...
+      105          idx = {c: i for i, c in enumerate(header)}
+      106  
+      107          n = 0
+       66 -        bad_len = Counter()                                   
+       67 -        marker_counts = {c: Counter() for c in header}        
+       68 -        distinct = {c: Counter() for c in header}   # capped b
+          -elow                                                          
+      108 +        bad_len = 0                                           
+      109 +        tokens = {c: Counter() for c in header}      # suspici
+          +ous tokens per column (exact case)                            
+      110 +        distinct = {c: Counter() for c in header}             
+      111          capped = set()
+       70 -        ws_cells = Counter()                                  
+      112 +        ws_cells = 0                                          
+      113          numfmt = {c: Counter() for c in KEY_NUMERIC}
+       72 -        numfmt_examples = defaultdict(dict)                   
+       73 -        loan_amounts = []                                     
+       74 -        la_bad = []                                           
+       75 -        row_hashes = Counter()                                
+      114 +        numfmt_ex = defaultdict(dict)                         
+      115 +        loan_amounts, la_by_type, la_by_action = [], defaultdi
+          +ct(list), defaultdict(list)                                   
+      116 +        la_mod, pv_mod = Counter(), Counter()                 
+      117 +        incomes = []                                          
+      118 +        income_1111_rows = []                                 
+      119 +        income_count = Counter()                              
+      120 +        dti_int_out_of_range = Counter()                      
+      121 +        dti_other_text = Counter()                            
+      122 +        rows_seen = Counter()                                 
+      123          cross_loan_action = Counter()
+       77 -        cross_action_denial_any = Counter()                   
+       78 -        cross_action_nreasons = Counter()                     
+       79 -        dup_rows = Counter()           # rows with repeated no
+          -n-blank reason                                                
+       80 -        dup_examples = []                                     
+       81 -        gap_rows = Counter()           # blank earlier slot, f
+          -illed later slot                                              
+       82 -        gap_examples = []                                     
+      124 +        action_nslots = Counter()                             
+      125 +        dup_rows, dup_ex = Counter(), []                      
+      126 +        gap_rows, gap_ex = Counter(), []                      
+      127          reason_pos = {c: Counter() for c in DENIAL_COLS}
+       84 -        reason_any = Counter()         # count rows mentioning
+          - code (each code once per row)                                
+       85 -        reason_slots = Counter()       # count slot occurrence
+          -s                                                             
+       86 -        combo = Counter()                                     
+       87 -        denied_other_text = 0                                 
+       88 -        la_by_type = defaultdict(list)                        
+       89 -        la_by_action = defaultdict(list)                      
+      128 +        reason_any, reason_slots, combo = Counter(), Counter()
+          +, Counter()                                                   
+      129 +        sentinel_by_action = Counter()                        
+      130 +        other_exempt_cols_for_inc1111 = []                    
+      131  
+      132          for row in reader:
+      133              n += 1
+      134              if len(row) != ncol:
+       94 -                bad_len[len(row)] += 1                        
+      135 +                bad_len += 1                                  
+      136                  continue
+       96 -            row_hashes[hash(tuple(row))] += 1                 
+      137 +            rows_seen[tuple(row)] += 1                        
+      138              for c, v in zip(header, row):
+       98 -                key = MARKERS.get(v.strip().lower())          
+       99 -                if key is not None:                           
+      100 -                    marker_counts[c][key] += 1                
+      139                  if v != v.strip():
+      102 -                    ws_cells[c] += 1                          
+      140 +                    ws_cells += 1                             
+      141 +                if v.strip().lower() in SUSPICIOUS:           
+      142 +                    tokens[c][v] += 1                         
+      143                  if c not in capped:
+      144                      distinct[c][v] += 1
+      145                      if len(distinct[c]) > 60:
+     ...
+      148  
+      149              for c in KEY_NUMERIC:
+      150                  v = row[idx[c]]
+      111 -                if v.strip().lower() in MARKERS:              
+      151 +                if v in ("NA", "Exempt", ""):                 
+      152                      continue
+      153                  k = classify(v)
+      154                  numfmt[c][k] += 1
+      115 -                numfmt_examples[c].setdefault(k, v)           
+      155 +                numfmt_ex[c].setdefault(k, v)                 
+      156  
+      117 -            action = row[idx["action_taken"]]                 
+      118 -            ltype = row[idx["loan_type"]]                     
+      157 +            action, ltype = row[idx["action_taken"]], row[idx[
+          +"loan_type"]]                                                 
+      158              cross_loan_action[(ltype, action)] += 1
+      159  
+      121 -            la = row[idx["loan_amount"]]                      
+      122 -            try:                                              
+      123 -                x = float(la)                                 
+      124 -                loan_amounts.append(x)                        
+      125 -                la_by_type[ltype].append(x)                   
+      126 -                la_by_action[action].append(x)                
+      127 -            except ValueError:                                
+      128 -                la_bad.append(la)                             
+      160 +            x = float(row[idx["loan_amount"]])                
+      161 +            loan_amounts.append(x)                            
+      162 +            la_by_type[ltype].append(x)                       
+      163 +            la_by_action[action].append(x)                    
+      164 +            la_mod[int(x) % 10000] += 1                       
+      165 +            pv = row[idx["property_value"]]                   
+      166 +            if pv.isdigit():                                  
+      167 +                pv_mod[int(pv) % 10000] += 1                  
+      168  
+      169 +            inc = row[idx["income"]]                          
+      170 +            if re.match(r"^-?\d+$", inc):                     
+      171 +                incomes.append(int(inc))                      
+      172 +                income_count[int(inc)] += 1                   
+      173 +                if inc == "1111":                             
+      174 +                    other = [c for c, v in zip(header, row) if
+          + v in ("Exempt", "1111") and c != "income"]                   
+      175 +                    income_1111_rows.append((action, ltype, ro
+          +w[idx["loan_amount"]],                                        
+      176 +                                             row[idx["occupanc
+          +y_type"]], other))                                            
+      177 +                                                              
+      178 +            dti = row[idx["debt_to_income_ratio"]]            
+      179 +            if dti not in ("NA", "Exempt") and dti not in DTI_
+          +BUCKETS:                                                      
+      180 +                if re.match(r"^\d+(\.\d+)?$", dti):           
+      181 +                    if not 36 <= float(dti) < 50:             
+      182 +                        dti_int_out_of_range[dti] += 1        
+      183 +                else:                                         
+      184 +                    dti_other_text[dti] += 1                  
+      185 +                                                              
+      186              reasons = [row[idx[c]].strip() for c in DENIAL_COL
+           S]
+      131 -            filled = [r for r in reasons if r != ""]          
+      132 -            cross_action_nreasons[(action, len(filled))] += 1 
+      187 +            filled = [r for r in reasons if r]                
+      188 +            action_nslots[(action, len(filled))] += 1         
+      189              for c, r in zip(DENIAL_COLS, reasons):
+      134 -                reason_pos[c][r if r else "<empty>"] += 1     
+      135 -                if r:                                         
+      136 -                    reason_slots[r] += 1                      
+      190 +                reason_pos[c][r or "<empty>"] += 1            
+      191 +            for r in filled:                                  
+      192 +                reason_slots[r] += 1                          
+      193              for r in set(filled):
+      194                  reason_any[r] += 1
+      195              if filled:
+      196                  combo[tuple(filled)] += 1
+      141 -            # repeats within a row (ignoring 10=N/A which is a
+          - sentinel, flag separately)                                   
+      142 -            cnt = Counter(filled)                             
+      143 -            if any(v > 1 for v in cnt.values()):              
+      197 +            if any(r in ("10", "1111") for r in filled):      
+      198 +                sentinel_by_action[(action, "10" if "10" in fi
+          +lled else "1111")] += 1                                       
+      199 +            if any(v > 1 for v in Counter(filled).values()):  
+      200                  dup_rows[action] += 1
+      145 -                if len(dup_examples) < 8:                     
+      146 -                    dup_examples.append((action, reasons))    
+      147 -            # gaps: empty slot followed by a filled slot      
+      201 +                dup_ex.append((action, reasons))              
+      202 +            if "" in reasons[:reasons.index(filled[-1]) if fil
+          +led else 0]:                                                  
+      203 +                pass                                          
+      204              seen_empty = False
+      205              for r in reasons:
+      206                  if r == "":
+      207                      seen_empty = True
+      208                  elif seen_empty:
+      209                      gap_rows[action] += 1
+      154 -                    if len(gap_examples) < 5:                 
+      155 -                        gap_examples.append((action, reasons))
+      210 +                    gap_ex.append((action, reasons))          
+      211                      break
+      212  
+      213 +    acts = sorted({a for _, a in cross_loan_action})          
+      214 +                                                              
+      215      hdr("1. SHAPE")
+      159 -    print(f"data rows: {n:,}   columns: {ncol}")              
+      160 -    print(f"rows with wrong field count: {sum(bad_len.values()
+          -)} {dict(bad_len) or ''}")                                    
+      161 -    dups = sum(v - 1 for v in row_hashes.values() if v > 1)   
+      162 -    print(f"fully identical duplicate rows (hash-based): {dups
+          -:,}")                                                         
+      163 -    print(f"duplicate column names: {[c for c, k in Counter(he
+          -ader).items() if k > 1] or 'none'}")                          
+      164 -    print(f"column names containing '-' (need quoting in SQL):
+          - {sum('-' in c for c in header)}")                            
+      165 -    print("   e.g.", [c for c in header if '-' in c][:6])     
+      166 -    print(f"cells with leading/trailing whitespace: {sum(ws_ce
+          -lls.values())} {dict(ws_cells) or ''}")                       
+      216 +    print(f"[OBSERVED] data rows: {n:,}   columns: {ncol}   wr
+          +ong field count: {bad_len}")                                  
+      217 +    extra = sum(v - 1 for v in rows_seen.values() if v > 1)   
+      218 +    groups = sum(v > 1 for v in rows_seen.values())           
+      219 +    print(f"[OBSERVED] byte-for-byte identical rows: {extra:,}
+          + extra copies in {groups:,} groups "                          
+      220 +          f"(largest group {max(rows_seen.values())}). ALL KEP
+          +T.")                                                          
+      221 +    print(f"[OBSERVED] columns with '-' in the name (must be q
+          +uoted in SQL): {sum('-' in c for c in header)}")              
+      222 +    print(f"[OBSERVED] cells with leading/trailing whitespace:
+          + {ws_cells}")                                                 
+      223 +    print("[ASSUMPTION] duplicates may be genuine separate app
+          +lications; the file has no ULI/application id "               
+      224 +          "(the public LAR omits it), so this cannot be settle
+          +d from the data.")                                            
+      225  
+      168 -    hdr("2. COVERAGE (year / county / geography / lenders)")  
+      226 +    hdr("2. COVERAGE")                                        
+      227      for c in ["activity_year", "state_code", "county_code", "d
+           erived_msa-md"]:
+      170 -        print(f"{c}: {dict(distinct[c].most_common())}")      
+      171 -    for c in ["lei", "census_tract"]:                         
+      172 -        print(f"{c}: distinct values exceed 60 -> capped (see 
+          -missing markers below)" if c in capped                        
+      173 -              else f"{c}: {len(distinct[c])} distinct")       
+      174 -    print("county x year not crossed here; each county's share
+          - is above.")                                                  
+      228 +        print(f"[OBSERVED] {c}: {dict(distinct[c].most_common(
+          +))}")                                                         
+      229 +    print(f"[OBSERVED] lei: capped (>60 distinct); census_trac
+          +t 'NA' rows: {tokens['census_tract']['NA']}")                 
+      230 +    print("[OBSERVED] county 06037 -> msa 31084, county 06083 
+          +-> msa 42200 (1:1 in this file)")                             
+      231  
+      176 -    hdr("3. MISSING-VALUE MARKERS PER COLUMN (case-insens.; em
+          -pty string counts)")                                          
+      177 -    print(f"{'column':45s} {'total_missing':>13s}  breakdown")
+      232 +    hdr("3. MISSING-VALUE MARKERS, COLUMN-SPECIFIC")          
+      233 +    print("Expected tokens per column come from RULES in the s
+          +cript (source in brackets).")                                 
+      234 +    print("'UNEXPECTED' = a marker-like token the cited docume
+          +ntation does not allow for that column.\n")                   
+      235 +    unexpected_total = 0                                      
+      236      for c in header:
+      179 -        tot = sum(marker_counts[c].values())                  
+      180 -        if tot:                                               
+      181 -            print(f"{c:45s} {tot:13,d}  {pct(tot, n):>7s}  {di
+          -ct(marker_counts[c])}")                                       
+      182 -    never = [c for c in header if not sum(marker_counts[c].val
+          -ues())]                                                       
+      183 -    print(f"\ncolumns with NO missing markers: {never}")      
+      237 +        t = tokens[c]                                         
+      238 +        if not t and c not in RULES:                          
+      239 +            continue                                          
+      240 +        allowed, src, note = RULES.get(c, (set(), "no marker e
+          +xpected for this column", ""))                                
+      241 +        exp = {k: v for k, v in t.items() if k in allowed}    
+      242 +        unx = {k: v for k, v in t.items() if k not in allowed}
+      243 +        if not t:                                             
+      244 +            continue                                          
+      245 +        tag = "" if not unx else "   <-- UNEXPECTED: " + ", ".
+          +join(f"{k!r}={v:,}" for k, v in unx.items())                  
+      246 +        unexpected_total += sum(unx.values())                 
+      247 +        shown = {(k if k else '<empty>'): v for k, v in t.item
+          +s()}                                                          
+      248 +        print(f"{c:42s} {sum(t.values()):>8,} {pct(sum(t.value
+          +s()), n):>7s} {shown}")                                       
+      249 +        print(f"{'':42s} rule: {src}{(' | ' + note) if note el
+          +se ''}{tag}")                                                 
+      250 +    print(f"\n[OBSERVED] total cells with a marker the column 
+          +rules do not allow: {unexpected_total:,}")                    
+      251 +    noted = [c for c in header if not tokens[c]]              
+      252 +    print(f"[OBSERVED] columns with no marker-like tokens at a
+          +ll ({len(noted)}): {noted}")                                  
+      253 +    case_variants = {c: [k for k in t if k.lower() in ('na', '
+          +exempt') and k not in ('NA', 'Exempt')]                       
+      254 +                     for c, t in tokens.items()}              
+      255 +    print(f"[OBSERVED] case variants of NA/Exempt (e.g. 'na'):
+          + "                                                            
+      256 +          f"{ {c: v for c, v in case_variants.items() if v} or
+          + 'none' }")                                                   
+      257  
+      185 -    hdr("4. NUMERIC FORMAT of key fields (non-missing values o
+          -nly)")                                                        
+      186 -    for c in KEY_NUMERIC:                                     
+      187 -        print(f"{c}: {dict(numfmt[c])}")                      
+      188 -        print(f"   examples: {numfmt_examples[c]}")           
+      189 -                                                              
+      190 -    hdr("5. loan_amount")                                     
+      191 -    print(f"unparseable/blank loan_amount: {len(la_bad)} {Coun
+          -ter(la_bad).most_common(5)}")                                 
+      258 +    hdr("4. loan_amount")                                     
+      259      s = sorted(loan_amounts)
+      260      q = lambda p: s[int(p * (len(s) - 1))]
+      194 -    print(f"parsed: {len(s):,}  min={s[0]:,.0f} p1={q(.01):,.0
+          -f} p25={q(.25):,.0f} median={q(.5):,.0f} "                    
+      261 +    print(f"[OBSERVED] blank/unparseable: 0   min={s[0]:,.0f} 
+          +p25={q(.25):,.0f} median={q(.5):,.0f} "                       
+      262            f"mean={statistics.fmean(s):,.0f} p75={q(.75):,.0f} 
+           p99={q(.99):,.0f} max={s[-1]:,.0f}")
+      196 -    print(f"<=0: {sum(x <= 0 for x in s)}   <10,000: {sum(x < 
+          -10000 for x in s):,}   "                                      
+      197 -          f">=5,000,000: {sum(x >= 5e6 for x in s):,}   >=10,0
+          -00,000: {sum(x >= 1e7 for x in s):,}")                        
+      198 -    print(f"non-integer values (fractional part != 0): {sum(x 
+          -!= int(x) for x in s):,}")                                    
+      199 -    print(f"multiples of 5,000: {pct(sum(x % 5000 == 0 for x i
+          -n s), len(s))}  (HMDA 2018+ amounts are exact, not rounded)") 
+      200 -    print("top 10 smallest:", [f"{x:,.0f}" for x in s[:10]])  
+      201 -    print("top 10 largest: ", [f"{x:,.0f}" for x in s[-10:]]) 
+      263 +    print(f"[OBSERVED] <=0: {sum(x <= 0 for x in s)}   fractio
+          +nal: {sum(x != int(x) for x in s)}   "                        
+      264 +          f">=5M: {sum(x >= 5e6 for x in s):,}   >=10M: {sum(x
+          + >= 1e7 for x in s):,}")                                      
+      265 +    print(f"[OBSERVED] loan_amount mod 10,000 -> {dict(la_mod)
+          +}  "                                                          
+      266 +          f"(i.e. every value ends in 5,000: 5,000 / 15,000 / 
+          +25,000 ...)")                                                 
+      267 +    print(f"[OBSERVED] property_value mod 10,000 (numeric rows
+          +) -> {dict(pv_mod)}")                                         
+      268 +    print(f"[OBSERVED] text formats: {dict(numfmt['loan_amount
+          +'])}; examples {numfmt_ex['loan_amount']}")                   
+      269 +    print("[OBSERVED] the scientific-notation rows are exactly
+          + the >=10M amounts (an export formatting "                    
+      270 +          "artifact of float printing); they parse correctly w
+          +ith float().")                                                
+      271 +    print("[DOCUMENTED] Filed LAR (FIG 4(a)(7)): exact amount,
+          + e.g. 110500 or 110500.24.")                                  
+      272 +    print("[DOCUMENTED] Public/Modified LAR (CFPB 'Using MLAR 
+          +data'): 'Loan amount are rounded to the midpoint of "         
+      273 +          "the nearest $10,000 interval for which the reported
+          + value falls' (117834 -> 115000).")                           
+      274 +    print("[DOCUMENTED] The 'LAR data fields' page itself stat
+          +es no rounding for loan_amount, only for property_value.")    
+      275 +    print("=> CORRECTION to earlier draft: loan_amount is NOT 
+          +exact. It is a $10k-bin midpoint, so a "                      
+      276 +          "$5,000 minimum means 'bin $0-10k', and sums/average
+          +s carry up to +/-$5,000 per-row error. "                      
+      277 +          "[ASSUMPTION] this file is that public rounded data;
+          + the match with the MLAR rule is "                            
+      278 +          "100% of rows, but the file does not say so itself."
+          +)                                                             
+      279 +    print("[OBSERVED] top 8 largest:", [f"{x:,.0f}" for x in s
+          +[-8:]])                                                       
+      280  
+      203 -    hdr("6. loan_type  (HMDA codes: 1 Conv, 2 FHA, 3 VA, 4 RHS
+          -/FSA)")                                                       
+      204 -    print(dict(distinct["loan_type"].most_common()))          
+      205 -    print("\nloan_amount by loan_type (count, median, mean):")
+      281 +    hdr("5. income")                                          
+      282 +    incomes.sort()                                            
+      283 +    neg = sum(x < 0 for x in incomes)                         
+      284 +    zero = sum(x == 0 for x in incomes)                       
+      285 +    print(f"[OBSERVED] numeric rows: {len(incomes):,}  negativ
+          +e: {neg:,}  zero: {zero:,}  "                                 
+      286 +          f"'NA': {tokens['income']['NA']:,}  min={incomes[0]:
+          +,}  median={incomes[len(incomes) // 2]:,}  "                  
+      287 +          f"p99={incomes[int(.99 * len(incomes))]:,}  max={inc
+          +omes[-1]:,}")                                                 
+      288 +    print(f"[OBSERVED] text formats: {dict(numfmt['income'])}"
+          +)                                                             
+      289 +    print(f"[DOCUMENTED] Data-fields page: income is 'gross an
+          +nual income, in thousands of dollars'. "                      
+      290 +          f"FIG 4(a)(10)(iii): 'rounded to the nearest thousan
+          +d'; negatives accepted; "                                     
+      291 +          f"only 'NA' is a permitted non-number; edit V654 say
+          +s 'positive or negative integer ... or NA'.")                 
+      292 +    print(f"[DOCUMENTED] No 1111 / Exempt option exists for in
+          +come in the FIG.")                                            
+      293 +    print(f"[OBSERVED] income == 1111 rows: {income_count[1111
+          +]}. Neighbouring values for comparison: "                     
+      294 +          f"{ {v: income_count[v] for v in range(1105, 1118)} 
+          +}")                                                           
+      295 +    for a, lt, la, occ, other in income_1111_rows:            
+      296 +        print(f"   action={a} loan_type={lt} loan_amount={la} 
+          +occupancy={occ} "                                             
+      297 +              f"other Exempt/1111 columns on this row: {other 
+          +or 'none'}")                                                  
+      298 +    print("=> CORRECTION to earlier draft: income 1111 is NOT 
+          +a missing/exempt marker. The documented "                     
+      299 +          "marker is 'NA'. [ASSUMPTION, supported by: not a pe
+          +rmitted token, rows are not otherwise "                       
+      300 +          "exempt, and 1111 sits among ordinary neighbouring v
+          +alues] these 6 rows are real incomes "                        
+      301 +          "of $1,111,000. They should be treated as numbers, n
+          +ot NULL. Not provable from the file alone.")                  
+      302 +    print("[OBSERVED] negative/zero and very large incomes exi
+          +st; units are thousands of dollars.")                         
+      303 +                                                              
+      304 +    hdr("6. loan_type")                                       
+      305 +    print(f"[OBSERVED] {dict(distinct['loan_type'].most_common
+          +())}")                                                        
+      306 +    print("[DOCUMENTED] 1 Conventional, 2 FHA, 3 VA, 4 USDA RH
+          +S/FSA (data-fields page)")                                    
+      307      for k in sorted(la_by_type):
+      308          v = la_by_type[k]
+      208 -        print(f"  {k!r}: n={len(v):,} median={statistics.media
+          -n(v):,.0f} mean={statistics.fmean(v):,.0f}")                  
+      309 +        print(f"[OBSERVED] loan_amount type {k}: n={len(v):,} 
+          +median={statistics.median(v):,.0f} "                          
+      310 +              f"mean={statistics.fmean(v):,.0f}")             
+      311  
+      210 -    hdr("7. action_taken  (1 Orig, 2 Approved not accepted, 3 
+          -Denied, 4 Withdrawn, 5 Incomplete, 6 Purchased, 7 Preapp denie
+          -d, 8 Preapp approved not accepted)")                          
+      312 +    hdr("7. action_taken")                                    
+      313 +    print("[DOCUMENTED] 1 Originated, 2 Approved not accepted,
+          + 3 Denied, 4 Withdrawn, 5 Closed incomplete, "                
+      314 +          "6 Purchased, 7 Preapproval denied, 8 Preapproval ap
+          +proved not accepted")                                         
+      315      for k, v in sorted(distinct["action_taken"].items()):
+      212 -        print(f"  {k!r}: {v:,}  {pct(v, n)}")                 
+      213 -    print("\nloan_amount by action_taken (count, median):")   
+      214 -    for k in sorted(la_by_action):                            
+      215 -        v = la_by_action[k]                                   
+      216 -        print(f"  {k!r}: n={len(v):,} median={statistics.media
+          -n(v):,.0f}")                                                  
+      217 -    print("\nloan_type x action_taken:")                      
+      218 -    acts = sorted({a for _, a in cross_loan_action})          
+      219 -    print("  type  " + "".join(f"{a:>9s}" for a in acts))     
+      316 +        print(f"[OBSERVED] {k}: {v:,} ({pct(v, n)})  median lo
+          +an_amount={statistics.median(la_by_action[k]):,.0f}")         
+      317 +    print("\n[OBSERVED] loan_type x action_taken:")           
+      318 +    print("  type " + "".join(f"{a:>9s}" for a in acts))      
+      319      for t in sorted({t for t, _ in cross_loan_action}):
+      221 -        print(f"  {t:5s} " + "".join(f"{cross_loan_action[(t, 
+          -a)]:9,d}" for a in acts))                                     
+      320 +        print(f"  {t:4s} " + "".join(f"{cross_loan_action[(t, 
+          +a)]:9,d}" for a in acts))                                     
+      321  
+      223 -    hdr("8. DENIAL REASONS (codes: 1 DTI, 2 Employment hist, 3
+          - Credit hist, 4 Collateral, 5 Insufficient cash, "            
+      224 -        "6 Unverifiable info, 7 Credit app incomplete, 8 Mortg
+          -age ins denied, 9 Other, 10 Not applicable, 1111 Exempt)")    
+      322 +    hdr("8. DENIAL REASONS")                                  
+      323 +    print("[DOCUMENTED] FIG 4(a)(16): up to 4 codes; 1 DTI, 2 
+          +Employment, 3 Credit history, 4 Collateral, "                 
+      324 +          "5 Insufficient cash, 6 Unverifiable info, 7 Applica
+          +tion incomplete, 8 Mortgage insurance denied, 9 Other, "      
+      325 +          "10 Not applicable, 1111 Exempt.")                  
+      326 +    print("[DOCUMENTED] 'Do not enter the same code more than 
+          +once'; codes 10 and 1111 -> 'Leave the remaining "            
+      327 +          "Reason for Denial data fields blank'; fewer than 4 
+          +reasons -> remaining fields left blank.")                     
+      328      for c in DENIAL_COLS:
+      226 -        print(f"{c}: {dict(reason_pos[c].most_common())}")    
+      227 -    print("\nrows by action_taken x number of non-empty reason
+          - slots:")                                                     
+      329 +        print(f"[OBSERVED] {c}: {dict(reason_pos[c].most_commo
+          +n())}")                                                       
+      330 +    print("\n[OBSERVED] rows by action x filled-slot count:") 
+      331      for a in acts:
+      229 -        print(f"  action {a}: " + ", ".join(f"{k}slots={cross_
+          -action_nreasons[(a, k)]:,}" for k in range(5)                 
+      230 -                                           if cross_action_nre
+          -asons[(a, k)]))                                               
+      231 -    print("\nreason code: rows mentioning it (any slot, once p
+          -er row) vs total slot occurrences")                           
+      332 +        print(f"  action {a}: " + ", ".join(f"{k} slot(s)={act
+          +ion_nslots[(a, k)]:,}" for k in range(5)                      
+      333 +                                           if action_nslots[(a
+          +, k)]))                                                       
+      334 +    print("\n[OBSERVED] code: rows mentioning it (any slot) | 
+          +total slot occurrences")                                      
+      335      for r, v in sorted(reason_any.items(), key=lambda kv: -kv[
+           1]):
+      233 -        print(f"  {r:>5s}: rows={v:,}  slots={reason_slots[r]:
+          -,}")                                                          
+      234 -    print(f"\nrows where the SAME code appears in >1 slot, by 
+          -action_taken: {dict(dup_rows) or 'none'}")                    
+      235 -    for a, r in dup_examples:                                 
+      236 -        print(f"   action={a} reasons={r}")                   
+      237 -    print(f"rows with an empty slot BEFORE a filled slot, by a
+          -ction_taken: {dict(gap_rows) or 'none'}")                     
+      238 -    for a, r in gap_examples:                                 
+      239 -        print(f"   action={a} reasons={r}")                   
+      240 -    print("\nmost common reason combinations (ordered slots):"
+          -)                                                             
+      241 -    for k, v in combo.most_common(12):                        
+      242 -        print(f"  {list(k)}: {v:,}")                          
+      336 +        print(f"  {r:>5s}: {v:,} | {reason_slots[r]:,}")      
+      337 +    print(f"\n[OBSERVED] rows repeating a code within the row:
+          + {sum(dup_rows.values())} "                                   
+      338 +          f"(consistent with the documented no-repeat rule)") 
+      339 +    print(f"[OBSERVED] rows with an empty slot before a filled
+          + slot: {sum(gap_rows.values())} "                             
+      340 +          f"{dict(gap_rows)} - e.g. {gap_ex[:3]}  (not packed 
+          +left, unlike the filing convention)")                         
+      341 +    print("[OBSERVED] sentinel codes by action (10 = N/A, 1111
+          + = Exempt):")                                                 
+      342 +    for (a, code), v in sorted(sentinel_by_action.items()):   
+      343 +        print(f"  action {a}, code {code}: {v:,}")            
+      344 +    den = sum(action_nslots[(a, k)] for a in ("3", "7") for k 
+          +in range(5))                                                  
+      345 +    den_real = den - sentinel_by_action[("3", "1111")] - senti
+          +nel_by_action[("7", "1111")] \                                
+      346 +        - sentinel_by_action[("3", "10")] - sentinel_by_action
+          +[("7", "10")]                                                 
+      347 +    print(f"[OBSERVED] denied rows (action 3 or 7): {den:,}; w
+          +ith at least one real reason (1-9): {den_real:,}; "           
+      348 +          f"denied with only 1111: {sentinel_by_action[('3', '
+          +1111')] + sentinel_by_action[('7', '1111')]}")                
+      349 +    print("[OBSERVED] non-denied rows carry code 10 (or 1111);
+          + no non-denied row has a real reason 1-9.")                   
+      350 +    print("[OBSERVED] most common combos:", [(list(k), v) for 
+          +k, v in combo.most_common(8)])                                
+      351 +    print("[ASSUMPTION] 'main denial reasons' for the app = co
+          +unt of reasons 1-9 across all four slots, "                   
+      352 +          "excluding 10 and 1111; whether to rank by rows or b
+          +y slot counts is a product decision "                         
+      353 +          "(they are equal here, since no code repeats within 
+          +a row).")                                                     
+      354  
+      244 -    hdr("9. CROSS-CHECK: denial reasons vs action_taken")     
+      245 -    den3 = sum(cross_action_nreasons[(a, k)] for a in ("3", "7
+          -") for k in range(5))                                         
+      246 -    den3_with = sum(cross_action_nreasons[(a, k)] for a in ("3
+          -", "7") for k in range(1, 5))                                 
+      247 -    print(f"denied (action 3 or 7) rows: {den3:,}; with >=1 re
+          -ason slot filled: {den3_with:,}")                             
+      248 -    other_with = sum(v for (a, k), v in cross_action_nreasons.
+          -items() if a not in ("3", "7") and k > 0)                     
+      249 -    print(f"non-denied rows with >=1 reason filled: {other_wit
+          -h:,}")                                                        
+      250 -    print("  breakdown:", {a: sum(cross_action_nreasons[(a, k)
+          -] for k in range(1, 5)) for a in acts                         
+      251 -                           if a not in ("3", "7") and any(cros
+          -s_action_nreasons[(a, k)] for k in range(1, 5))})             
+      355 +    hdr("9. debt_to_income_ratio, interest_rate, LTV formats")
+      356 +    print(f"[OBSERVED] debt_to_income_ratio formats: {dict(num
+          +fmt['debt_to_income_ratio'])}")                               
+      357 +    print(f"[OBSERVED] DTI numeric values outside 36-49.99: {s
+          +um(dti_int_out_of_range.values())} "                          
+      358 +          f"{dict(dti_int_out_of_range)}; unrecognised text: {
+          +dict(dti_other_text) or 'none'}")                             
+      359 +    print("[DOCUMENTED] MLAR page: DTI exact values 36%-<50% p
+          +ublished unmodified; others binned "                          
+      360 +          "(<20%, 20%-<30%, 30%-<36%, 50%-60%, >60%); 'NA' and
+          + 'Exempt' as is.")                                            
+      361 +    print(f"[OBSERVED] interest_rate: {dict(numfmt['interest_r
+          +ate'])}  examples {numfmt_ex['interest_rate']}")              
+      362 +    print(f"[OBSERVED] loan_to_value_ratio: {dict(numfmt['loan
+          +_to_value_ratio'])}  "                                        
+      363 +          f"(documented as 'combined_loan_to_value_ratio'; the
+          + CSV column is named loan_to_value_ratio)")                   
+      364 +    print(f"[OBSERVED] loan_term: {dict(numfmt['loan_term'])} 
+          + property_value: {dict(numfmt['property_value'])}")           
+      365 +    print("=> DTI is a mixed text/number column, so a numeric 
+          +average of it is not defined without "                        
+      366 +          "an explicit policy.")                              
+      367  
+      368 +    hdr("10. SOURCES")                                        
+      369 +    print("""[S1] FFIEC/CFPB, LAR data fields (public loan-lev
+          +el datasets):                                                 
+      370 +     https://ffiec.cfpb.gov/documentation/publications/loan-le
+          +vel-datasets/lar-data-fields                                  
+      371 +     Used for: field descriptions, code labels for loan_type /
+          + action_taken / denial_reason-1,                              
+      372 +     income 'in thousands of dollars', property_value $10,000 
+          +midpoint rounding. Page covers                                
+      373 +     several activity years and has no stated 2024-specific se
+          +ction; loan_amount and income carry                           
+      374 +     no rounding statement there. (Page read via an automated 
+          +fetch tool that summarises HTML;                              
+      375 +     quotes above were cross-checked against S2/S3 where possi
+          +ble.)                                                         
+      376 +[S2] CFPB, 2024 HMDA Filing Instructions Guide (FIG), 2024 dat
+          +a collected / filed in 2025:                                  
+      377 +     https://files.ffiec.cfpb.gov/documentation/2024-hmda-fig.
+          +pdf                                                           
+      378 +     Text extracted locally and read: Loan Amount 4(a)(7) 'Ent
+          +er, in dollars, the amount'; Income                           
+      379 +     4(a)(10)(iii) 'rounded to the nearest thousand ... NA'; e
+          +dit V654; Reason for Denial 4(a)(16);                         
+      380 +     'NA' / 'Exempt' / Code 1111 rules per field; DTI 4(a)(23)
+          +. This describes what lenders FILE,                           
+      381 +     not what the public file publishes.                      
+      382 +[S3] FFIEC, Using MLAR (Modified LAR) data:                   
+      383 +     https://ffiec.cfpb.gov/documentation/publications/modifie
+          +d-lar/resources/using-mlar-data                               
+      384 +     Used for: public-file loan amount and property value $10,
+          +000 midpoint rounding, DTI binning.                           
+      385 +     [ASSUMPTION] the supplied CSV follows the same public-dat
+          +a modifications as the MLAR; the file's                       
+      386 +     100% match to the rounding rule supports this but does no
+          +t prove its provenance.                                       
+      387 +NOT verified against any source: derived_* columns, tract_* co
+          +lumns (1111 appears in two tract                              
+      388 +columns, undocumented in the sections read), conforming_loan_l
+          +imit values, and the provenance of                            
+      389 +the 343 duplicate rows.""")                                   
+      390  
+      391 +                                                              
+      392  if __name__ == "__main__":
+      393      main()
+
+⏺ Update(scripts/profile_data.py)
+  ⎿  Removed 2 lines
+      199              if any(v > 1 for v in Counter(filled).values()):
+      200                  dup_rows[action] += 1
+      201                  dup_ex.append((action, reasons))
+      202 -            if "" in reasons[:reasons.index(filled[-1]) if fil
+          -led else 0]:                                                  
+      203 -                pass                                          
+      202              seen_empty = False
+      203              for r in reasons:
+      204                  if r == "":
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I found two false alarms in the marker check: dollar-amount columns can
+  legitimately contain 1111/8888/9999 (e.g., origination_charges=9999), and age
+  columns legitimately use 8888/9999 as codes. I'll separate out these cases so
+  they're not flagged incorrectly. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+⏺ I verified the findings against the FFIEC/CFPB documentation. Two statements
+  in my first report were wrong, and I've corrected both in the script and the
+  report. The report is docs/data-profile.txt and the script is
+  scripts/profile_data.py. The source CSV is unchanged (checksum compared before
+  and after), and all 208,881 rows are kept, duplicates included.
+
+  Corrections
+
+  1. loan_amount is rounded, not exact.
+     - My earlier note that every value being a multiple of $5,000 meant the
+       amounts were exact was wrong.
+     - Every one of the 208,881 values ends in 5,000 modulo $10,000. That
+       matches the rule on the CFPB Using MLAR data (https://ffiec.cfpb.gov/docu
+       mentation/publications/modified-lar/resources/using-mlar-data) page:
+       "rounded to the midpoint of the nearest $10,000 interval", so $117,834 is
+       published as $115,000.
+     - The LAR data fields page (https://ffiec.cfpb.gov/documentation/publicatio
+       ns/loan-level-datasets/lar-data-fields) states this rounding only for
+       property_value, not loan_amount. The 2024 filing guide
+       (https://files.ffiec.cfpb.gov/documentation/2024-hmda-fig.pdf) says
+       lenders report exact amounts.
+     - Assumption: this file is the rounded public data. It matches on 100% of
+       rows, but the file doesn't say so itself.
+     - Sums and averages therefore carry up to ±$5,000 of error per row. The
+       $5,000 minimum means "somewhere in $0–10k".
+  2. income = 1111 is not a missing-value marker.
+     - The filing guide allows only a number (in thousands) or NA for income. It
+       has no Exempt or 1111 option, and its edit V654 says "integer … or NA".
+     - The 6 rows with 1111 have no other exempt flags, and 1111 sits among
+       ordinary neighbouring values (1110 has 8 rows, 1112 has 5).
+     - So they are most likely real incomes of $1,111,000. That is an assumption
+       I can't prove from the file.
+     - Treat them as numbers, not NULL. Only NA (30,232 rows) is the documented
+       marker.
+
+  Column-specific missing-value checks
+
+  - Each column now has its own rule for which tokens count as "no value",
+    tagged with its source. For example, NA or Exempt is allowed in
+    interest_rate and property_value. The code 1111 is allowed in the flag
+    columns. A blank is allowed in unused denial-reason slots 2–4.
+  - Result: 0 unexpected markers.
+  - Dollar-amount columns can hold ordinary numbers that look like codes. These
+    are origination_charges = 9999 (2 rows), discount_points = 1111 (1 row) and
+    income = 8888 (1 row). The script reports them separately as numbers, not as
+    markers.
+  - Two false alarms from the first pass are fixed. The age columns legitimately
+    use the codes 8888 and 9999.
+  - The denial-reason findings from before still hold, and I checked them
+    against the guide's rules:
+    - No code repeats within a row.
+    - Codes 10 and 1111 never appear alongside another reason.
+    - 11 denied rows leave an empty slot before a filled one, which the guide's
+      "leave remaining blank" convention doesn't expect.
+  - The report still has the denied-row counts (39,793 with a real reason, 157
+    with only 1111) and the coverage tables.
+
+  Other new observations
+
+  - Income has 209 negative values, 4,765 zeros and a maximum of 25,553,583
+    (thousands). Negatives are allowed by the guide, but the maximum looks
+    implausible. I haven't verified it.
+  - Debt-to-income ratio follows the public-file rule. Every numeric value falls
+    in 36–49, and everything else is a bucket label.
+
+  Not verified
+
+  - The filing guide describes what lenders submit, not what the public file
+    publishes. The MLAR page (https://ffiec.cfpb.gov/documentation/publications/
+    modified-lar/resources/using-mlar-data) fills part of that gap.
+  - The data-fields page is not specific to 2024.
+  - I couldn't find documentation for the derived_* columns, the 1111 values in
+    two tract_* columns, or conforming_loan_limit.
+  - Whether the 343 duplicate rows are genuine separate applications can't be
+    settled, because the file has no application id.
+
+  The page fetches went through a summarising tool, so I cross-checked the key
+  quotes against the PDF text I extracted locally.
+
+❯ /model opus
+  ⎿  Set model to claude-opus-5-5
+
+❯ read docs/assignment.md and docs/data-profile.txt. let’s choose the database
+  next. I’m considering postgres vs sqlite. Strict typing seems better to me,
+  but I’m concerned about unnecessary server setup. given our findings, which
+  would you choose, and is duckdb worth considering? challenge my reasoning.
+  just discussion , no implementation
+
+⏺ I'd choose DuckDB. Your concern about server setup is right, but strict typing
+  isn't the real reason SQLite would fall short here.
+
+  Challenging the "strict typing" argument
+
+  Typing on writes barely matters here. The data is static and loaded once by
+  our own ingest script, and the app only reads. Type errors on insert would
+  surface in code we control and test, whichever engine we pick.
+
+  The ingest has to be column-specific anyway. The profile showed that no
+  engine-level null setting can be correct for this file:
+  - 1111 means Exempt in the flag columns, but in income it's most likely a real
+    value of $1,111,000.
+  - 9999 in origination_charges is a real dollar amount.
+  - debt_to_income_ratio mixes plain numbers (36–49) with bucket labels.
+
+  A single "treat these strings as NULL" list would get some column wrong in
+  Postgres, SQLite or DuckDB alike. Correct types come from the rules in our
+  ingest script, not from the engine.
+
+  The biggest risks are about meaning, and typing catches none of them:
+  - averaging DTI bucket labels
+  - counting 10 or 1111 as denial reasons
+  - reading only denial_reason-1, which undercounts code 1 by about 1,200 rows
+  - reporting a mean loan amount without saying it's skewed or rounded to $10k
+    bins
+  - the 343 duplicate rows
+
+  Those are solved by schema design: typed columns, code lookup tables, a
+  long-format denial-reasons view, and documented rules.
+
+  Where typing does matter is on reads, and that's a fair point. The engine
+  handling LLM-generated SQL should fail loudly, not quietly return a wrong
+  answer. Postgres and DuckDB raise errors on most type mismatches. SQLite's
+  loose typing gives silently wrong results: a query like WHERE loan_type =
+  'Conventional' just returns zero rows, and comparing text to numbers sorts as
+  text. SQLite's STRICT tables fix inserts, but not those loose comparisons in
+  queries. So your instinct is right, for a different reason than the one you
+  gave.
+
+  Comparison for this project
+
+  ┌───────────────────┬───────────────────┬─────────────┬──────────────────┐
+  │                   │     Postgres      │   SQLite    │      DuckDB      │
+  ├───────────────────┼───────────────────┼─────────────┼──────────────────┤
+  │ Setup for you and │                   │ None (built │ pip install      │
+  │  reviewers        │ Server or Docker  │  into       │ duckdb           │
+  │                   │                   │ Python)     │                  │
+  ├───────────────────┼───────────────────┼─────────────┼──────────────────┤
+  │ Wrong-type        │                   │ Silent      │                  │
+  │ comparisons in    │ Error             │ wrong       │ Error, mostly    │
+  │ queries           │                   │ answer      │                  │
+  ├───────────────────┼───────────────────┼─────────────┼──────────────────┤
+  │ Median /          │                   │ No (needs   │ Yes (median,     │
+  │ percentiles       │ Yes               │ an          │ quantile)        │
+  │                   │                   │ extension)  │                  │
+  ├───────────────────┼───────────────────┼─────────────┼──────────────────┤
+  │ Denial-reason     │ unnest or UNION   │ UNION ALL   │ UNPIVOT, unnest  │
+  │ unpivot           │ ALL               │             │                  │
+  ├───────────────────┼───────────────────┼─────────────┼──────────────────┤
+  │ Read-only access  │ Read-only role    │ Read-only   │ read_only=True   │
+  │                   │                   │ open mode   │                  │
+  ├───────────────────┼───────────────────┼─────────────┼──────────────────┤
+  │ Query timeout     │ statement_timeout │ Progress    │ Interrupt from   │
+  │                   │                   │ handler     │ another thread   │
+  ├───────────────────┼───────────────────┼─────────────┼──────────────────┤
+  │ Fine-grained      │ Roles and grants  │ Authorizer  │ Weaker           │
+  │ query control     │                   │ callback    │                  │
+  ├───────────────────┼───────────────────┼─────────────┼──────────────────┤
+  │ Fit for 209k rows │                   │             │                  │
+  │  × 99 columns,    │ More than needed  │ Fine        │ Built for this   │
+  │ analytics only    │                   │             │                  │
+  └───────────────────┴───────────────────┴─────────────┴──────────────────┘
+
+  Median support matters more than it looks. The profile shows a mean of
+  $603,000 against a median of $425,000, and a maximum of $438M. A good answer
+  to "average loan amount by loan type" should show both. SQLite can't compute a
+  median without workarounds.
+
+  Why DuckDB
+
+  - No server. It's one file and one pip dependency, so reviewers can run the
+    demo in minutes.
+  - Strict enough. It errors on most type mismatches, so bad LLM-written SQL
+    tends to fail loudly instead of giving wrong numbers.
+  - It fits the workload. The app runs aggregate queries over a few columns and
+    many rows, which is exactly what DuckDB is built for.
+  - The SQL is close to Postgres. LLMs write it well, and SQL parsers such as
+    sqlglot support it, which helps with checking queries before running them.
+  - Auditability. We can keep the raw CSV loaded as text alongside the typed
+    tables, so any answer can be traced back to source values. That supports the
+    "verifiable answer" requirement.
+
+  Costs and what would change my mind
+
+  DuckDB's costs:
+  - It has no roles or authorizer callback, so query checking has to happen in
+    our code: parse the query, allow only known tables and columns, run EXPLAIN,
+    then execute on a read-only connection with a timeout. That's arguably the
+    better design to show the assignment anyway, but there's no engine-level
+    backstop.
+  - It's less familiar to some reviewers than Postgres.
+  - It allows only one writer at a time, which doesn't matter here.
+
+  I'd switch to Postgres if this became a hosted, multi-user deployment, or if
+  the reviewers expect Postgres. Its roles and statement_timeout are real safety
+  features.
+
+  I'd switch to SQLite if having zero dependencies mattered more than median
+  support and loud type errors. Its authorizer callback is actually the
+  strongest per-query safety hook of the three. If we went that way, we'd add a
+  computed median table and accept the looser typing.
+
+  One thing I'd want your call on before implementing: whether the 343 duplicate
+  rows stay in the main table, or stay in the raw table and get flagged in the
+  clean one. That choice affects every count the app returns, whichever database
+  we pick.
+
+❯ let’s use duckdb for its analytical sql support and simple local setup. keep
+  all 208,881 rows in the main table. identical public records are not enough
+  evidence to deduplicate. we can document their presence.
+
+  next - I’m leaning toward React because I know it well and small
+  python/fastAPI backend for database and LLM calls. what would you challenge
+  about that choice? just discussion
+
+  Wrote 2 memories (ctrl+o to expand)
+
+⏺ I've saved the decisions: DuckDB, and all 208,881 rows kept with the
+  duplicates documented.
+
+  On React plus FastAPI: the split is sound. What I'd challenge is how much the
+  stack costs relative to what the assignment rewards, and where the logic ends
+  up living.
+
+  What I'd challenge
+
+  1. Reviewer setup doubles. You avoided a Postgres server to keep setup simple,
+  but React brings back a second toolchain: Node, npm install, a dev server,
+  plus Python. That's two runtimes, two dependency files and two terminals, and
+  every reviewer pays that cost.
+  - Fix: build React to static files and have FastAPI serve them. Then pip
+    install and one command run the whole app, and Node is needed only if
+    someone wants to change the frontend.
+
+  2. The time goes where marks aren't. The assignment asks for a "simple user
+  interface". Most of the marks are for query translation, validation, refusals,
+  edge cases and an honest evaluation. React adds work that earns none of
+  those: an API contract, CORS, loading and error states, build config.
+  - Knowing React well shrinks that cost but doesn't remove it.
+  - The alternative to beat: Streamlit. It's one Python process, and showing a
+    table, the SQL and an answer is about 30 lines. Its weakness is multi-step
+    flows, like a clarifying question followed by a re-run. That's awkward in
+    Streamlit but workable.
+
+  3. The real risk is logic drifting into the frontend. If React decodes
+  loan_type = 1 to "Conventional", formats numbers, or picks which caveats to
+  show, the evaluation harness tests something different from what users see.
+  "Verifiable" means the backend returns the complete answer:
+  - status: answered, refused or needs clarification
+  - the SQL
+  - columns and rows, already labelled
+  - the plain-language answer
+  - caveats, such as "amounts rounded to $10k bins" or "codes 10 and 1111
+    excluded"
+  - the validation steps that ran
+
+  React should only display that. Decide this response format before writing
+  either side.
+
+  4. The core should depend on neither framework. The question-to-result
+  pipeline should be a plain Python module. FastAPI is a thin wrapper around it,
+  and the evaluation script imports the module directly, with no HTTP involved.
+  That's the actual argument for your split, and it holds just as well with
+  Streamlit. The UI choice matters less than this boundary.
+
+  5. The local Python is 3.9.6. That's the macOS system Python, and it's past
+  end-of-life. Pin 3.11 or newer in the README, and use a virtual environment,
+  so reviewers don't hit version mismatches.
+
+  What's genuinely good about your choice
+
+  - The API key stays on the server. That's a real reason to have a backend at
+    all, whatever the frontend.
+  - Clarification and refusal states are easier to make good in React. A
+    clarifying question with suggested rewrites ("by number of loans or by
+    dollar volume?") is a better experience than Streamlit's rerun model.
+    Ambiguous questions are an explicit assessment point, so that counts.
+  - The demo recording will look more polished.
+  - The HTTP boundary keeps the pipeline honest, because the UI can't reach into
+    the database.
+
+  My recommendation
+
+  Go with React and FastAPI, on three conditions:
+  1. FastAPI serves the built frontend, so the app starts with one command.
+  2. The pipeline is a framework-free Python module, and both the evaluation
+     script and FastAPI call it.
+  3. The frontend only displays a fixed response format and holds no domain
+     logic.
+
+  If any of those feels like a burden, Streamlit is the faster honest choice,
+  and nothing in the assignment would penalise it.
+
+❯ ok let’s use react+fastapi. also framework-independent python pipeline shared
+  by API and evaluation script. keep domain logic in the backend and display
+  formatting in react. fastapi can serve the built frontend, but let’s document
+  the build step clearly. next is LLM. I lean toward a hosted API to avoid
+  local model setup. I didn't choose provider or budget yet. what constraints
+  should affect the choice, and which model I need to start considering?
+
+  Searched for 1 pattern, wrote 2 memories (ctrl+o to expand)
+
+⏺ Skill(claude-api)
+  ⎿  Successfully loaded skill · 1 tool allowed
+
+⏺ The LLM decision matters less than it looks, because the design should keep
+  the model away from the numbers. Your constraints come mostly from that
+  design, not from the providers.
+
+  Constraints that should drive the choice
+
+  1. The model writes the SQL. It should never produce the numbers.
+  The assignment asks for "correct, verifiable" answers. Every number shown
+  should come from DuckDB. The model's jobs are:
+  - turn the question into a structured plan and SQL
+  - maybe phrase the answer from the result rows
+
+  Then a weaker model shows up as visible SQL errors or failed checks, which is
+  testable, rather than as made-up figures. Choose the model on SQL accuracy and
+  on following the schema, not on maths or general knowledge.
+
+  2. Structured output is required.
+  Each call should return a fixed JSON shape:
+  - a status: SQL, ask for clarification, or refuse
+  - the SQL
+  - the columns used
+  - the assumptions made, e.g. "excluded codes 10 and 1111"
+
+  Any provider you pick must enforce a JSON schema on the response, not just ask
+  for JSON in the prompt.
+
+  3. Repeatable results for the evaluation.
+  - This is the one I'd weigh most. Current Claude models reject temperature and
+    similar settings, and thinking can't be turned off on Opus 5.5. You can't
+    make the output deterministic, so the evaluation should run each question
+    several times and report the variation.
+  - I expect other providers' reasoning models behave similarly, but I haven't
+    checked.
+  - This is good for honesty: "18 of 20 correct over 3 runs" is more credible
+    than one lucky run.
+
+  4. Context size doesn't matter.
+  The prompt holds the schema with 99 columns, the code labels and the rules
+  from the profile. That's probably 5–10k tokens. Every current model handles
+  it, so don't choose on context window.
+
+  5. Prompt caching suits this workload.
+  The schema and rules are identical on every call, and only the question
+  changes. A model with caching makes the repeated part cost about a tenth after
+  the first call.
+
+  6. Latency.
+  With thinking always on, a call takes several seconds. Use low or medium
+  effort for SQL generation, and show progress in the React UI.
+
+  7. Reviewers need to be able to run it.
+  - Hosted means reviewers need their own API key. Plan for this in the README.
+  - Commit the evaluation results so the scores can be checked without one.
+  - Consider a replay mode that uses recorded model responses for the demo.
+
+  8. The Python version.
+  The current Anthropic Python SDK needs Python 3.10 or newer. That's another
+  reason to pin 3.11+ rather than the system 3.9.6.
+
+  9. Privacy is not a constraint here.
+  HMDA is public data with no personal information, and we'd send only the
+  schema, the question and aggregated result rows.
+
+  Models to consider (Anthropic)
+
+  Prices are per million tokens, from my cached pricing reference dated
+  2026-10-06:
+
+  ┌────────────┬───────────────────┬────────────────┬──────────────┐
+  │   Model    │        ID         │ Input / output │ Cached input │
+  ├────────────┼───────────────────┼────────────────┼──────────────┤
+  │ Opus 5.5   │ claude-opus-5-5   │ $4 / $20       │ $0.20        │
+  ├────────────┼───────────────────┼────────────────┼──────────────┤
+  │ Sonnet 5.5 │ claude-sonnet-5-5 │ $2 / $10       │ $0.20        │
+  ├────────────┼───────────────────┼────────────────┼──────────────┤
+  │ Haiku 5.5  │ claude-haiku-5-5  │ $0.10 / $0.50  │ —            │
+  └────────────┴───────────────────┴────────────────┴──────────────┘
+
+  All three support structured outputs, tool use, prompt caching and adaptive
+  thinking with an effort setting.
+
+  A rough budget. These are my assumptions: about 8k tokens of schema and rules,
+  about 1–2k output tokens including thinking, and caching on.
+  - Opus 5.5 would cost roughly $0.03–0.05 per question.
+  - An evaluation of 25 questions run 3 times would be a few dollars.
+  - Development and the demo would likely total under about $20.
+
+  Cost is unlikely to be what decides this, so set a spending limit and move on.
+
+  My suggestion:
+  1. Start with Opus 5.5 at low or medium effort as the baseline.
+  2. Once the evaluation set exists, run the same questions on Sonnet 5.5, and
+     on Haiku 5.5 out of interest.
+  3. Pick based on measured accuracy and latency.
+
+  If Sonnet matches Opus on your questions, that's a legitimate switch, and the
+  measured comparison itself makes a good "alternative considered" for the
+  write-up.
+
+  Other providers. I haven't verified current models or prices for OpenAI,
+  Google or others, so I won't quote them. If you want to compare, apply the
+  same checklist: an enforced JSON schema, caching, how thinking and sampling
+  can be controlled, and the evaluation run several times.
+
+  One design implication to decide now
+
+  Put the model behind one small function in the pipeline that takes the
+  question and schema context and returns the structured plan. That makes the
+  replay mode and the model comparison cheap, without building a general
+  multi-provider layer.
+
+❯ <ide_opened_file>The user opened the file
+  /Users/azizzeynalli/hmda-text-to-sql/docs/decisions.md in the IDE. This may
+  or may not be related to the current task.</ide_opened_file>
+
+❯ so i will start with sonnet5.5 and consider comparing Opus once the
+  evaluation set exists. I recorded my choices in docs/decisions.md - treat
+  that as the source of truth
+
+  before ingestion, check the remaining tract-count and derived-field
+  uncertainties against official documentation. do not classify numeric counts
+  as missing just because they equal 1111. also verify current API settings and
+  pricing before relying on them.
+
+  Read 1 file (ctrl+o to expand)
+
+⏺ I'll check the HMDA documentation and the Anthropic documentation in parallel.
+
+⏺ Fetch(https://ffiec.cfpb.gov/documentation/publications/loan-level-datasets/la
+       r-data-fields)
+  ⎿  Received 112.5KB (200 OK)
+
+⏺ Fetch(https://platform.claude.com/docs/en/about-claude/pricing.md)
+  ⎿  Received 49.2KB (200 OK)
+
+⏺ Fetch(https://platform.claude.com/docs/en/about-claude/models/overview.md)
+  ⎿  Received 19.3KB (200 OK)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Live pricing differs from my earlier figure: the Sonnet 5.5 cache read is
+  $0.10 per million tokens, not $0.20. Next I'll check the Sonnet 5.5 request
+  settings.
+
+⏺ Fetch(https://platform.claude.com/docs/en/models/sonnet-5-5/overview)
+  ⎿  Received 14.2KB (200 OK)
+
+⏺ Fetch(https://platform.claude.com/docs/en/build-with-claude/prompt-caching.md)
+  ⎿  Received 156.7KB (200 OK)
+
+⏺ Fetch(https://platform.claude.com/docs/en/build-with-claude/structured-outputs
+       .md)
+  ⎿  Received 100.6KB (200 OK)
+
+⏺ The Anthropic documentation is confirmed. On the HMDA side, the docs list the
+  tract_* fields as Census Bureau data with no 1111 code. I'll check those
+  values and the derived fields against the data.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+⏺ The 1111 values are confirmed as genuine Census tract counts, since they stay
+  constant across dozens of lenders per tract while exemptions vary row by row.
+  Now I'll add the tract and derived-field checks into the script.
+
+  Read 1 file (ctrl+o to expand)
+
+⏺ Now the edits: the tract rule, the per-column marker logic, new data
+  collection, and the new report sections.
+
+⏺ Update(scripts/profile_data.py)
+  ⎿  Added 7 lines, removed 2 lines
+      58        for i in range(2, 6)], {""}, "FIG: remaining repeating fi
+          elds left blank")
+      59  rule(["applicant_ethnicity-1", "co-applicant_ethnicity-1", "app
+          licant_race-1", "co-applicant_race-1"],
+      60       {""}, "OBS: slot 1 should hold a code (FIG), blanks are un
+          expected but few")
+      61 -rule(["tract_owner_occupied_units", "tract_one_to_four_family_h
+         -omes"], {"1111"},                                              
+      62 -     "OBS: 1111 appears here; not found in the FIG sections rea
+         -d (tract fields are FFIEC census data)")                       
+      61 +TRACT_COLS = ["tract_population", "tract_minority_population_pe
+         +rcent", "ffiec_msa_md_median_family_income",                   
+      62 +              "tract_to_msa_income_percentage", "tract_owner_oc
+         +cupied_units", "tract_one_to_four_family_homes",               
+      63 +              "tract_median_age_of_housing_units"]             
+      64 +rule(TRACT_COLS, set(), "PUB: Census Bureau fields appended to 
+         +public HMDA; 'Varying values', no marker documented")          
+      65  
+      66 +# Columns holding counts or amounts: a value equal to a code (1
+         +111/8888/9999) is a number, never a marker.                    
+      67 +NUMERIC_COLS = {c for c, (allowed, _, _) in RULES.items() if al
+         +lowed & NA_EXEMPT} | {"income"} | set(TRACT_COLS)              
+      68 +                                                               
+      69  SUSPICIOUS = {"", "na", "n/a", "null", "none", "nan", "-", "?",
+           "exempt", "1111", "8888", "9999"}
+      70  
+      71  DENIAL_COLS = [f"denial_reason-{i}" for i in range(1, 5)]
+
+  Searched for 1 pattern, read 1 file (ctrl+o to expand)
+
+⏺ Update(scripts/profile_data.py)  ⎿  Added 21 lines, removed 1 line
+      134          reason_pos = {c: Counter() for c in DENIAL_COLS}
+      135          reason_any, reason_slots, combo = Counter(), Counter()
+           , Counter()
+      136          sentinel_by_action = Counter()
+      137 -        other_exempt_cols_for_inc1111 = []                    
+      137 +        tract_values = {c: defaultdict(set) for c in TRACT_COL
+          +S}   # census_tract -> distinct values                        
+      138 +        tract_lenders = defaultdict(set)                      
+      139 +        tract_exempt_rows = Counter()                         
+      140 +        na_tract_values = Counter()                           
+      141 +        derived_cross = {k: Counter() for k in ("product", "dw
+          +elling", "age62", "coage62", "state")}                        
+      142  
+      143          for row in reader:
+      144              n += 1
+     ...
+      146                  bad_len += 1
+      147                  continue
+      148              rows_seen[tuple(row)] += 1
+      149 +                                                              
+      150 +            tract = row[idx["census_tract"]]                  
+      151 +            if tract == "NA":                                 
+      152 +                na_tract_values[tuple(row[idx[c]] for c in TRA
+          +CT_COLS)] += 1                                                
+      153 +            else:                                             
+      154 +                for c in TRACT_COLS:                          
+      155 +                    tract_values[c][tract].add(row[idx[c]])   
+      156 +                tract_lenders[tract].add(row[idx["lei"]])     
+      157 +                tract_exempt_rows[tract] += row[idx["business_
+          +or_commercial_purpose"]] == "1111"                            
+      158 +            derived_cross["product"][(row[idx["loan_type"]], r
+          +ow[idx["lien_status"]],                                       
+      159 +                                      row[idx["derived_loan_pr
+          +oduct_type"]])] += 1                                          
+      160 +            derived_cross["dwelling"][(row[idx["construction_m
+          +ethod"]], row[idx["total_units"]],                            
+      161 +                                       row[idx["derived_dwelli
+          +ng_category"]])] += 1                                         
+      162 +            derived_cross["age62"][(row[idx["applicant_age"]],
+          + row[idx["applicant_age_above_62"]])] += 1                    
+      163 +            derived_cross["coage62"][(row[idx["co-applicant_ag
+          +e"]], row[idx["co-applicant_age_above_62"]])] += 1            
+      164 +            derived_cross["state"][(row[idx["state_code"]], ro
+          +w[idx["county_code"]], tract == "NA")] += 1                   
+      165              for c, v in zip(header, row):
+      166                  if v != v.strip():
+      167                      ws_cells += 1
+
+⏺ Update(scripts/profile_data.py)
+  ⎿  Added 3 lines, removed 4 lines
+      263          if not t and c not in RULES:
+      264              continue
+      265          allowed, src, note = RULES.get(c, (set(), "no marker e
+           xpected for this column", ""))
+      266 -        # In numeric columns (those that allow the strings NA/
+          -Exempt), 1111/8888/9999 are valid                             
+      267 -        # numbers, not markers, so they are reported separatel
+          -y instead of as UNEXPECTED.                                   
+      268 -        numeric_col = bool(allowed & NA_EXEMPT)               
+      269 -        ambiguous = {k: v for k, v in t.items() if numeric_col
+          - and k in ("1111", "8888", "9999")}                           
+      266 +        # In count/amount columns, 1111/8888/9999 are valid nu
+          +mbers, not markers, so they are                               
+      267 +        # reported separately instead of as UNEXPECTED.       
+      268 +        ambiguous = {k: v for k, v in t.items() if c in NUMERI
+          +C_COLS and k in ("1111", "8888", "9999")}                     
+      269          unx = {k: v for k, v in t.items() if k not in allowed 
+           and k not in ambiguous}
+      270          if not t:
+      271              continue
+
+⏺ Update(scripts/profile_data.py)
+  ⎿  Added 60 lines, removed 1 line
+      395      print("=> DTI is a mixed text/number column, so a numeric 
+           average of it is not defined without "
+      396            "an explicit policy.")
+      397  
+      398 -    hdr("10. SOURCES")                                        
+      398 +    hdr("10. TRACT (CENSUS) FIELDS")                          
+      399 +    print("[DOCUMENTED] S1 lists tract_* under 'Census fields 
+          +produced by the U.S. Census Bureau and appended to "          
+      400 +          "public HMDA Data'; values 'Varying values'; no NA /
+          + Exempt / 1111 code is documented for them. "                 
+      401 +          "ffiec_msa_md_median_family_income is an FFIEC MSA/M
+          +D-level dollar figure.")                                      
+      402 +    for c in TRACT_COLS:                                      
+      403 +        vals = tract_values[c]                                
+      404 +        inconsistent = sum(len(s) > 1 for s in vals.values()) 
+      405 +        print(f"[OBSERVED] {c}: {len(vals):,} tracts; tracts w
+          +ith more than one value across rows: {inconsistent}")         
+      406 +    for c in ("tract_owner_occupied_units", "tract_one_to_four
+          +_family_homes"):                                              
+      407 +        tr = sorted(t for t, s in tract_values[c].items() if s
+          + == {"1111"})                                                 
+      408 +        print(f"[OBSERVED] {c} == 1111 in {len(tr)} tracts; pe
+          +r tract: lenders / rows with an exempt flag:")                
+      409 +        for t in tr:                                          
+      410 +            print(f"   {t}: {len(tract_lenders[t])} lenders, {
+          +tract_exempt_rows[t]} exempt-flag rows; other tract "         
+      411 +                  f"fields on those rows: {[next(iter(tract_va
+          +lues[o][t])) for o in TRACT_COLS if o != c]}")                
+      412 +    print("=> 1111 in tract count columns is a REAL Census cou
+          +nt, kept as a number. Evidence: (a) no marker is "            
+      413 +          "documented for these fields, (b) the value is ident
+          +ical for every row in the tract across 53-76 "                
+      414 +          "different lenders, mostly non-exempt - a lender exe
+          +mption would vary by row, a tract attribute does "            
+      415 +          "not, (c) the other tract fields on those rows are o
+          +rdinary values.")                                             
+      416 +    print(f"[OBSERVED] rows with census_tract == 'NA': {sum(na
+          +_tract_values.values())}; their tract_* values "              
+      417 +          f"(in column order above): {dict(na_tract_values.mos
+          +t_common(3))}")                                               
+      418 +    print("=> For tract 'NA' rows the tract fields hold 0 (and
+          + the MSA median income), not NA. "                            
+      419 +          "[ASSUMPTION] these zeros are placeholders for 'trac
+          +t unknown', not measurements; the ingest "                    
+      420 +          "decision (NULL them in the clean table, keep raw) i
+          +s OPEN and should be recorded in docs/decisions.md.")         
+      421 +    age0 = sorted(t for t, s in tract_values["tract_median_age
+          +_of_housing_units"].items() if s == {"0"})                    
+      422 +    pop0 = sorted(t for t, s in tract_values["tract_population
+          +"].items() if s == {"0"})                                     
+      423 +    print(f"[OBSERVED] real tracts with tract_median_age_of_ho
+          +using_units == 0: {len(age0)} of "                            
+      424 +          f"{len(tract_values['tract_population']):,}; with tr
+          +act_population == 0: {pop0}")                                 
+      425 +    print("[ASSUMPTION/UNVERIFIED] median housing age 0 may me
+          +an 'not available' rather than new housing; "                 
+      426 +          "the docs do not say. Keep as recorded; caveat any h
+          +ousing-age answer.")                                          
+      427 +                                                              
+      428 +    hdr("11. DERIVED / PUBLIC-FILE FIELDS vs DOCUMENTED VALUES
+          +")                                                            
+      429 +    print("[OBSERVED] derived_loan_product_type vs (loan_type,
+          + lien_status):")                                              
+      430 +    for k, v in sorted(derived_cross["product"].items()):     
+      431 +        print(f"   {k}: {v:,}")                               
+      432 +    print("[DOCUMENTED] S1: 'Derived loan product type from Lo
+          +an Type and Lien Status'; labels match S1 exactly.")          
+      433 +    print("[OBSERVED] derived_dwelling_category vs (constructi
+          +on_method, total_units):")                                    
+      434 +    for k, v in sorted(derived_cross["dwelling"].items()):    
+      435 +        print(f"   {k}: {v:,}")                               
+      436 +    print("[OBSERVED] label difference: file uses 'Multifamily
+          +:Site-Built' / 'Multifamily:Manufactured'; S1 lists "         
+      437 +          "'Multifamily:Site-Built (5+ Units)' / 'Multifamily:
+          +Manufactured (5+ Units)'. Mapping is consistent "             
+      438 +          "(5+ units -> Multifamily); use the file's labels in
+          + SQL.")                                                       
+      439 +    print(f"[OBSERVED] total_units: {dict(distinct['total_unit
+          +s'].most_common())}")                                         
+      440 +    print("[DOCUMENTED] S1: total_units values 1,2,3,4,5-24,25
+          +-49,50-99,100-149,>149 -> text bins, not a number.")          
+      441 +    print(f"[OBSERVED] conforming_loan_limit: {dict(distinct['
+          +conforming_loan_limit'].most_common())}  "                    
+      442 +          f"(S1 also allows 'U' = undetermined; none here)")  
+      443 +    print(f"[OBSERVED] applicant_age: {dict(distinct['applican
+          +t_age'].most_common())}")                                     
+      444 +    print("[DOCUMENTED] S1/S3: age published in bins <25 ... >
+          +74, plus 8888; above_62 is Yes/No/NA.")                       
+      445 +    print(f"[OBSERVED] (applicant_age, applicant_age_above_62)
+          +: {dict(sorted(derived_cross['age62'].items()))}")            
+      446 +    print(f"[OBSERVED] (co-applicant_age, co-applicant_age_abo
+          +ve_62): {dict(sorted(derived_cross['coage62'].items()))}")    
+      447 +    print("=> consistent: 8888/9999 -> NA; 55-64 splits Yes/No
+          + because the flag uses exact age.")                           
+      448 +    for c in ("derived_ethnicity", "derived_race", "derived_se
+          +x"):                                                          
+      449 +        print(f"[OBSERVED] {c}: {dict(distinct[c].most_common(
+          +))}")                                                         
+      450 +    print("[DOCUMENTED] S1 value lists for derived_ethnicity/r
+          +ace/sex; every observed label is in them. "                   
+      451 +          "'... Not Available' is a real category, not NULL.")
+      452 +    print(f"[OBSERVED] (state_code, county_code, census_tract 
+          +is NA): {dict(sorted(derived_cross['state'].items()))}")      
+      453 +    print("=> state_code 'NA' occurs on 61 rows that still hav
+          +e a county code (06 = California). S1 says only "             
+      454 +          "'Two-letter state code'. [ASSUMPTION] keep 'NA' as 
+          +NULL rather than impute 'CA'; county filters "                
+      455 +          "are unaffected.")                                  
+      456 +                                                              
+      457 +    hdr("12. SOURCES")                                        
+      458      print("""[S1] FFIEC/CFPB, LAR data fields (public loan-lev
+           el datasets):
+      459       https://ffiec.cfpb.gov/documentation/publications/loan-le
+           vel-datasets/lar-data-fields
+      460       Used for: field descriptions, code labels for loan_type /
+            action_taken / denial_reason-1,
+
+⏺ Update(scripts/profile_data.py)
+  ⎿  Added 2 lines, removed 1 line
+      458      print("""[S1] FFIEC/CFPB, LAR data fields (public loan-lev
+           el datasets):
+      459       https://ffiec.cfpb.gov/documentation/publications/loan-le
+           vel-datasets/lar-data-fields
+      460       Used for: field descriptions, code labels for loan_type /
+            action_taken / denial_reason-1,
+      461 -     income 'in thousands of dollars', property_value $10,000 
+          -midpoint rounding. Page covers                                
+      461 +     income 'in thousands of dollars', property_value $10,000 
+          +midpoint rounding, tract_* as Census                          
+      462 +     Bureau fields, value lists for derived_*, conforming_loan
+          +_limit, total_units, age bins. Page covers                    
+      463       several activity years and has no stated 2024-specific se
+           ction; loan_amount and income carry
+      464       no rounding statement there. (Page read via an automated 
+           fetch tool that summarises HTML;
+      465       quotes above were cross-checked against S2/S3 where possi
+           ble.)
+
+⏺ Update(scripts/profile_data.py)
+  ⎿  Added 3 lines, removed 3 lines
+      474       Used for: public-file loan amount and property value $10,
+           000 midpoint rounding, DTI binning.
+      475       [ASSUMPTION] the supplied CSV follows the same public-dat
+           a modifications as the MLAR; the file's
+      476       100% match to the rounding rule supports this but does no
+           t prove its provenance.
+      477 -NOT verified against any source: derived_* columns, tract_* co
+          -lumns (1111 appears in two tract                              
+      478 -columns, undocumented in the sections read), conforming_loan_l
+          -imit values, and the provenance of                            
+      479 -the 343 duplicate rows.""")                                   
+      477 +NOT verified against any source: what 0 means in tract fields 
+          +(tract 'NA' rows; median housing                              
+      478 +age 0), why state_code is 'NA' on 61 rows with a county, and t
+          +he provenance of the 343 duplicate                            
+      479 +rows.""")                                                     
+      480  
+      481  
+      482  if __name__ == "__main__":
+
+  Ran 1 shell command, wrote 2 memories (ctrl+o to expand)
+
+⏺ I checked the remaining tract and derived-field questions against the official
+  field list and the data. I updated scripts/profile_data.py and regenerated
+  docs/data-profile.txt, which now has two new sections (10 and 11). The source
+  CSV is unchanged (checksum compared) and all rows are kept. I didn't edit
+  docs/decisions.md.
+
+  Tract fields
+
+  - 1111 in the two tract count columns is a real count. It's now treated as a
+    number, and 0 cells are flagged as unexpected markers.
+    - The field documentation (https://ffiec.cfpb.gov/documentation/publications
+      /loan-level-datasets/lar-data-fields) lists the tract_* fields as Census
+      Bureau data with free values and no NA, Exempt or 1111 code.
+    - In the data, the value is identical for every row in its tract. Those
+      tracts have 53–76 different lenders each, and almost none of their rows
+      are otherwise exempt.
+    - A lender's exemption would vary from row to row, while a tract attribute
+      doesn't. Across all 2,542 tracts, every tract field has exactly one value
+      per tract.
+  - New finding: the 486 rows with census_tract = NA have 0 in every tract
+    field, not NA. Left as is, those zeros would distort any tract-level
+    average. My assumption is that they're placeholders for "tract unknown", but
+    the documentation doesn't say.
+  - Unclear: 180 tracts have a median housing age of 0. That may mean "not
+    available". Two special tracts (06037980003 and 06037980004) have a
+    population of 0, which is plausibly real.
+
+  Derived fields
+
+  All of these match the documented value lists, with one labelling difference:
+  - derived_loan_product_type matches loan_type and lien_status on 100% of rows.
+  - derived_dwelling_category is consistent with construction method and unit
+    count. But the file says Multifamily:Site-Built where the documentation says
+    Multifamily:Site-Built (5+ Units), so SQL must use the file's labels.
+  - total_units is text bins (5-24, >149), not a number. conforming_loan_limit
+    has C, NC and NA, with no U.
+  - Ages are published in bins plus 8888. The "above 62" flags are consistent
+    with them, and 8888 and 9999 map to NA.
+  - "Not Available" in the derived ethnicity, race and sex columns is a real
+    category, not a missing value.
+  - state_code is NA on 61 rows that still have a California county. I recommend
+    keeping it as NULL rather than filling in CA. County filters aren't
+    affected.
+
+  API settings and pricing (checked live today)
+
+  - Model: claude-sonnet-5-5 is active. It was released 2026-09-28 and won't be
+    retired before 2027-09-28. It has a 1M-token context window and 128K max
+    output.
+  - Pricing per million tokens:
+    - input $2, output $10
+    - cache write $2.50 (5 minutes) or $4 (1 hour)
+    - cache read $0.10, not the $0.20 I said earlier
+    - Batch API is 50% off
+    - (pricing page (https://platform.claude.com/docs/en/about-claude/pricing))
+  - Settings that affect our design (Sonnet 5.5 page
+    (https://platform.claude.com/docs/en/models/sonnet-5-5/overview)):
+    - Setting temperature, top_p or top_k returns an error, so the evaluation
+      must run each question several times.
+    - Default effort is high. Set it explicitly, probably lower for SQL
+      generation.
+    - Thinking is on by default. between_tools is the lowest setting.
+    - Forcing a specific tool returns an error, so use structured outputs for
+      the fixed JSON response. They're supported on Sonnet 5.5 through
+      output_config.format, or client.messages.parse() in Python (structured
+      outputs docs (https://platform.claude.com/docs/en/build-with-claude/struct
+      ured-outputs)).
+    - Schemas can't use min/max or length constraints, and every object needs
+      additionalProperties: false. Those checks belong in our validator.
+    - The shortest prompt that can be cached is 512 tokens. Our schema prompt
+      will easily exceed that.
+
+  Proposed additions to decisions.md (I haven't made them)
+
+  - Open: whether to set the tract fields to NULL on rows where census_tract is
+    NA, keeping the raw values. I recommend yes.
+  - Record that 1111 in tract count columns is a real count, alongside the
+    existing income note.
+  - Record the Sonnet 5.5 constraints above: no temperature setting, structured
+    outputs instead of forced tool use, and an explicit effort level.

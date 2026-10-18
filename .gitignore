@@ -218,3 +218,12 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local dataset
+/data/
+
+# React dependencies
+node_modules/
+
+# macOS files
+.DS_Store

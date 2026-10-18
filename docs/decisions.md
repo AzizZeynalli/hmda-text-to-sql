@@ -159,14 +159,8 @@ or ran. I'll write up the failures and limitations too.
 
 ## Still open
 
-- The exact typed schema, and how to represent denial reasons (probably a
-  separate long table with one row per application and reason)
-- Which applications count for "average loan amount" by default (all
-  applications, or only originated loans?)
-- Whether denied preapprovals (`action_taken = 7`) count in denial-reason
-  questions
 - Denominators for any percentages
 - Rules for when to ask a clarifying question and when to refuse
 - The structured response format from the model
 - SQL validation rules and execution limits
-- The first evaluation questions and their expected results
+- Additional evaluation questions and expected results beyond two baseline calculations

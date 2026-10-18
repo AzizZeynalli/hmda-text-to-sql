@@ -11,9 +11,10 @@ Implemented:
 - population checks and request logging
 - offline pipeline tests using fake model
 - live smoke tests for both assignment examples (see docs/llm-smoke-tests.md)
+- plain-language answers for loan amounts by loan type and for denial reasons, written by code from the result rows (`backend/answer_text.py`)
 
 Will be implemented:
-- Plain-language answers and user-facing caveats
+- Plain-language answers for other result types, and user-facing caveats
 - FastAPI backend
 - React interface
 - Broader question evaluation

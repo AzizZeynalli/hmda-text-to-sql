@@ -1752,3 +1752,950 @@
 
   There are no secrets in the doc. Nothing is committed yet; that includes the
   pipeline code and this doc.
+
+❯ <ide_opened_file>The user opened the file
+  /Users/azizzeynalli/hmda-text-to-sql/backend/answer_text.py in the IDE. This
+  may or may not be related to the current task.</ide_opened_file>
+
+❯ now please review my answer-formatting function for correctness and edge
+  cases. if you decide to change, explain the issue first. then help me to wire
+  it into the pipeline
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I'll test the function against the real outputs and a few edge cases before
+  deciding anything.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I've tested your function on the live run 1 output, our baseline SQL and three
+  edge-case results. On the live output it's correct: every figure matches the
+  reference, rounded to whole dollars. I found four issues.
+
+  Issues
+
+  1. More than one row per loan type gives a misleading answer. If the model
+     groups by loan type and something else (county, here), the function prints
+     "Conventional: …" twice with different numbers and no way to tell them
+     apart (output above). A summary that reads like a per-type answer when it
+     isn't should be refused, not printed. I'll fix this: reject results where a
+     loan type label appears more than once.
+  2. A code in loan_type is printed as if it were a label. If the model returns
+     the code in loan_type (our own baseline SQL names it that way), the output
+     is "1: mean loan amount …". I'll fix this: require loan_type to be text.
+  3. The summary depends on column names the prompt never asks for. It only
+     works if the model happens to return loan_type, mean_loan_amount,
+     median_loan_amount and record_count. Run 1 did; our baseline SQL doesn't
+     (loans, loan_type_label). Another run could use other names, and then
+     there's no summary. The fix belongs in your rules file, so I won't change
+     it. I suggest one line under Calculations: "For loan amount statistics by
+     loan type, name the columns loan_type (the label), mean_loan_amount,
+     median_loan_amount and record_count."
+  4. Filters other than action_taken aren't mentioned. For "FHA in Santa
+     Barbara", the summary says "Population: originated loans" and gives 380
+     loans. That's true, but it reads as if the 380 were all originated loans.
+     The function can't see the SQL's other filters; that's the caveat work
+     still to come. This is a wording decision, so I'll leave it. A cheap
+     interim fix would be to add "Other filters, if any, are shown in the SQL."
+
+  The rest holds up: the population gate, zero-count and missing-statistic
+  handling, the rounding caveat, and the truncation note. With fix 1, a valid
+  one-row-per-type result can't be truncated anyway.
+
+  Next, fixes 1 and 2, plus one small refactor: I'll move the required column
+  set to a module constant, so the pipeline can check whether the summary
+  applies before calling the function.
+
+⏺ Update(backend/answer_text.py)
+  ⎿  Added 16 lines, removed 8 lines
+       1 +LOAN_AMOUNT_COLUMNS = frozenset({                              
+       2 +    "loan_type",                                               
+       3 +    "mean_loan_amount",                                        
+       4 +    "median_loan_amount",                                      
+       5 +    "record_count",                                            
+       6 +})                                                             
+       7 +                                                               
+       8 +                                                               
+       9  def summarize_loan_amounts(columns, rows, population_codes, tru
+          ncated=False):
+      10      #only describe originations when the pipeline verified that
+           population
+      11      if set(population_codes) != {1}:
+      12          raise ValueError("This summary currently supports origi
+          nated loans only.")
+      13  
+       6 -    required = {                                               
+       7 -        "loan_type",                                           
+       8 -        "mean_loan_amount",                                    
+       9 -        "median_loan_amount",                                  
+      10 -        "record_count",                                        
+      11 -    }                                                          
+      12 -                                                               
+      13 -    if not required.issubset(columns):                         
+      14 +    if not LOAN_AMOUNT_COLUMNS.issubset(columns):              
+      15          raise ValueError("The result is missing columns needed 
+          for this summary.")
+      16      if not rows:
+      17          return "No matching originated loans were found."
+      18  
+      19 +    #one row per loan type, labelled with text: anything else w
+         +ould read as a per-type answer                                 
+      20 +    labels = [dict(zip(columns, row))["loan_type"] for row in r
+         +ows]                                                           
+      21 +    if not all(isinstance(label, str) for label in labels):    
+      22 +        raise ValueError("loan_type must hold loan type labels,
+         + not codes.")                                                  
+      23 +    if len(set(labels)) != len(labels):                        
+      24 +        raise ValueError("The result has more than one row for 
+         +a loan type.")                                                 
+      25 +                                                               
+      26      sentences = ["Population: originated loans (action_taken = 
+          1)."]
+      27  
+      28      for row in rows:
+
+⏺ I'll wire the summary logic into the pipeline now, adding it only when
+  applicable and returning the rows with an explanatory note if it doesn't apply
+  or fails a check.
+
+⏺ Bash(.venv/bin/python - <<'EOF'
+      from pathlib import Path…)
+  ⎿  Updated backend/pipeline.py (+25 -1)
+       8  reply contributes only the SQL, its declared population, assump
+          tions and explanation (which the
+       9  prompt tells it to write without numbers), or a clarifying ques
+          tion or refusal message.
+      10  
+      11 +answer_text is a plain-language summary written by code from th
+         +e executed rows, only for result                               
+      12 +shapes with a summary function (so far: loan amount statistics 
+         +by loan type for originated loans).                            
+      13 +Otherwise it is None and answer_note says why; the rows are sti
+         +ll the answer.                                                 
+      14 +                                                               
+      15  Statuses:
+      16    answered               the query ran; result holds the rows
+      17    clarification          the model asked a clarifying question 
+          (no SQL)
+     ...
+      27  from dataclasses import dataclass
+      28  from datetime import datetime, timezone
+      29  
+      30 +from answer_text import LOAN_AMOUNT_COLUMNS, summarize_loan_amo
+         +unts                                                           
+      31  from model_client import ModelError
+      27 -from population import PopulationError, check_declared, derive_
+         -population                                                     
+      32 +from population import Population, PopulationError, check_decla
+         +red, derive_population                                         
+      33  from reply import ReplyError, SqlReply, parse_reply
+      34  from sql_guard import GuardError
+      35  
+     ...
+      50      population: object = None         # Population derived from
+           the SQL (answered queries)
+      51      result: object = None             # sql_guard.QueryResult
+      52      error: StageError | None = None
+      53 +    answer_text: str | None = None    # summary written by code
+         + from result rows                                              
+      54 +    answer_note: str | None = None    # why there is no answer_
+         +text                                                           
+      55  
+      56      @property
+      57      def sql(self):
+     ...
+      85          "population": _population_dict(result.population),
+      86          "error": None if result.error is None else vars(result.
+          error),
+      87          "result": None,
+      88 +        "answer_text": result.answer_text,                     
+      89 +        "answer_note": result.answer_note,                     
+      90      }
+      91      if response is not None:
+      92          entry.update(api_request_id=response.request_id, usage=
+          response.usage,
+     ...
+      156          return result, response, response.latency_seconds
+      157  
+      158      result.status = "answered"
+      159 +    result.answer_text, result.answer_note = _answer_text(resu
+          +lt)                                                           
+     … 20 more lines (ctrl+o to expand)
+  ⎿  Updated scripts/ask.py (+6 -0)
+      49      if result.error is not None and result.status not in {"sql_
+          rejected", "population_unverified",
+      50                                                            "popu
+          lation_mismatch"}:
+      51          print(f"Error ({result.error.stage}/{result.error.categ
+          ory}): {result.error.message}")
+      52 +    if result.answer_text:                                     
+      53 +        print("\nAnswer:\n" + result.answer_text)              
+      54 +    elif result.answer_note:                                   
+      55 +        print(f"\nAnswer: {result.answer_note}")               
+      56      if result.result is not None:
+      57          rows = result.result
+      58          print(f"\nRows ({len(rows.rows)}{', truncated' if rows.
+          truncated else ''}):")
+     ...
+      73          "columns": None if result.result is None else result.re
+          sult.columns,
+      74          "rows": None if result.result is None else [list(row) f
+          or row in result.result.rows],
+      75          "truncated": None if result.result is None else result.
+          result.truncated,
+      76 +        "answer_text": result.answer_text,                     
+      77 +        "answer_note": result.answer_note,                     
+      78      }
+      79  
+      80  
+⏺ The diff shows pipeline.py as a tracked file, which means it was committed
+  since my last turn. I'll check the history, so I know what my changes are
+  compared against.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ You've committed the pipeline (cc6802e), so these changes are on top of it.
+  Next, the tests: unit tests for the formatter and pipeline tests for the
+  wiring.
+
+⏺ Write(tests/test_answer_text.py)
+  ⎿  Wrote 67 lines to tests/test_answer_text.py
+       1 """Tests for backend/answer_text.py (no database needed)."""
+       2 import pytest
+       3
+       4 from answer_text import summarize_loan_amounts
+       5
+         edian_loan_amount", "record_count"]
+       7 ROWS = [
+       8     ("Conventional", 1, 671327.4641906811, 455000.0, 88315),
+       9     ("USDA RHS/FSA", 4, 241875.0, 245000.0, 16),
+      10 ]
+     … +70 lines (ctrl+o to expand)
+
+⏺ Bash(.venv/bin/python - <<'EOF'
+      from pathlib import Path…)
+  ⎿  Updated tests/test_pipeline.py (+50 -0)
+      130      assert expected["with_reasons"] + sum(statuses.values()) =
+           = totals[0]
+      131  
+      132  
+      133 +# --- Answer text is written by code from the executed rows --
+          +--------------------------------                              
+      134 +                                                              
+      135 +# The SQL from the live smoke test (docs/llm-smoke-tests.md, r
+          +un 1); its column names match the                             
+      136 +# loan-amount summary.                                        
+      137 +LIVE_LOAN_AMOUNT_SQL = """                                    
+      138 +SELECT lt.label AS loan_type, a.loan_type AS loan_type_code, A
+          +VG(a.loan_amount) AS mean_loan_amount,                        
+      139 +       MEDIAN(a.loan_amount) AS median_loan_amount, COUNT(*) A
+          +S record_count                                                
+      140 +FROM applications a JOIN loan_type_labels lt ON lt.code = a.lo
+          +an_type                                                       
+      141 +WHERE a.action_taken = 1 GROUP BY lt.label, a.loan_type ORDER 
+          +BY a.loan_type                                                
+      142 +"""                                                           
+      143 +                                                              
+      144 +                                                              
+      145 +def test_loan_amount_answer_text_matches_reference(guard, cont
+          +ext, reference):                                              
+      146 +    result, record = ask(guard, context, sql_reply(LIVE_LOAN_A
+          +MOUNT_SQL))                                                   
+      147 +    assert result.status == "answered" and result.answer_note 
+          +is None                                                       
+      148 +    lines = result.answer_text.splitlines()                   
+      149 +    assert lines[0] == "Population: originated loans (action_t
+          +aken = 1)."                                                   
+      150 +    for code, label in reference_checks.loan_types.items():   
+      151 +        stats = reference["amounts"][code]                    
+      152 +        expected = (f"{label}: mean loan amount ${stats['mean'
+          +]:,.0f}, median ${stats['median']:,.0f}, "                    
+      153 +                    f"across {stats['count']:,} originated loa
+          +ns.")                                                         
+      154 +        assert expected in lines                              
+      155 +    assert record["answer_text"] == result.answer_text and rec
+          +ord["answer_note"] is None                                    
+      156 +                                                              
+      157 +                                                              
+      158 +@pytest.mark.parametrize("sql, codes, note", [                
+      159 +    # columns named differently from the summary's contract   
+      160 +    (baseline.AVERAGE_LOAN_AMOUNT_SQL, (1,), "No plain-languag
+          +e summary"),                                                  
+      161 +    # no summary function for denial results yet              
+      162 +    (COMBINED_DENIAL_SQL, (3,), "No plain-language summary"), 
+      163 +    # more than one row per loan type                         
+      164 +    ("SELECT l.label AS loan_type, a.county_code, avg(a.loan_a
+          +mount) AS mean_loan_amount, "                                 
+      165 +     "median(a.loan_amount) AS median_loan_amount, count(*) AS
+          + record_count FROM applications a "                           
+      166 +     "JOIN loan_type_labels l ON l.code = a.loan_type WHERE a.
+          +action_taken = 1 GROUP BY 1, 2",                              
+      167 +     (1,), "No summary: The result has more than one row for a
+          + loan type."),                                                
+      168 +])                                                            
+      169 +def test_no_answer_text_keeps_the_rows(guard, context, sql, co
+          +des, note):                                                   
+     … 16 more lines (ctrl+o to expand)
+  ⎿  (timeout 10m)
+
+⏺ All 232 tests pass. Last, the README's status line, since plain-language
+  answers now exist for one result type.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+⏺ You've rewritten the README since my last edit. I'll make a small change to
+  fit your version.
+
+⏺ Bash(.venv/bin/python - <<'EOF'
+      from pathlib import Path…)
+  ⎿  Updated README.md (+2 -1)
+      11  - population checks and request logging
+      12  - offline pipeline tests using fake model
+      13  - live smoke tests for both assignment examples (see docs/llm-s
+          moke-tests.md)
+      14 +- plain-language answer for loan amounts by loan type, written 
+         +by code from the result rows (`backend/answer_text.py`)        
+      15  
+      16  Will be implemented:
+      16 -- Plain-language answers and user-facing caveats               
+      17 +- Plain-language answers for other result types, and user-facin
+         +g caveats                                                      
+      18  - FastAPI backend
+      19  - React interface
+      20  - Broader question evaluation
+
+⏺ Your loan-amount summary is now part of the pipeline, with two fixes to the
+  function. All 232 tests pass. No API calls, nothing committed.
+
+  Review
+
+  On the run 1 output it's correct: every figure matches the reference values,
+  rounded to whole dollars. The population check, the empty and zero-count
+  cases, the missing-statistics error, the rounding caveat and the truncation
+  note all behave as intended. I found four issues and fixed the two that
+  produce wrong text:
+
+  1. More than one row per loan type (fixed). A query grouped by loan type and
+     county printed "Conventional: …" twice with different numbers, which reads
+     like a per-type answer. The function now rejects results where a loan type
+     appears more than once.
+  2. Codes printed as labels (fixed). If loan_type held the code, the line read
+     "1: mean loan amount …". The function now requires labels.
+  3. Column names (not changed, your call). The summary only appears when the
+     model happens to use these four names: loan_type, mean_loan_amount,
+     median_loan_amount, record_count. Run 1 did; our baseline SQL doesn't. I
+     suggest one line in domain_rules.md that fixes these names for loan-amount
+     statistics. I didn't add it because that file is yours, and it changes the
+     prompt version.
+  4. Other filters (not changed, your call). For "FHA in Santa Barbara", the
+     summary says "Population: originated loans … 380 originated loans" without
+     mentioning the county or loan-type filter. That belongs with the caveat
+     work. A quick interim option is to add "Other filters, if any, are shown in
+     the SQL."
+
+  I also moved the required column names to a constant, LOAN_AMOUNT_COLUMNS, so
+  the pipeline can check whether the summary applies. Otherwise your code is
+  unchanged.
+
+  Wiring
+
+  - When it runs: only after a query is answered, the population is action_taken
+    [1] and the result has the four columns. The summary goes in the result's
+    answer_text.
+  - When there's no summary: answer_text is empty and answer_note says why:
+    either the result type has no summary yet, or the reason the function
+    refused. The status stays answered and the rows are unchanged. The numbers
+    always come from the rows; the summary is optional.
+  - Log and CLI: the log now records answer_text and answer_note. scripts/ask.py
+    prints the answer above the rows.
+
+  Tests
+
+  - test_answer_text.py (tests/test_answer_text.py) has 11 unit tests, covering
+    both fixes and your existing behaviour.
+  - test_pipeline.py (tests/test_pipeline.py) has 5 new tests:
+    - Run 1's SQL produces the summary, every line checked against the reference
+      values.
+    - Three answered queries get a note instead of a summary: our baseline SQL
+      (other column names), the combined denial query (no summary for denials
+      yet), and loan type grouped with county.
+    - A rejected query gets neither a summary nor a note.
+
+  I also updated the README status lines to fit your rewrite.
+
+❯ <ide_selection>The user selected the lines 1 to 68 from
+  /Users/azizzeynalli/hmda-text-to-sql/tests/test_answer_text.py:
+  """Tests for backend/answer_text.py (no database needed)."""
+  import pytest
+
+  from answer_text import summarize_loan_amounts
+
+  COLUMNS = ["loan_type", "loan_type_code", "mean_loan_amount",
+  "median_loan_amount", "record_count"]
+  ROWS = [
+      ("Conventional", 1, 671327.4641906811, 455000.0, 88315),
+      ("USDA RHS/FSA", 4, 241875.0, 245000.0, 16),
+  ]
+
+  def test_summary_lines_come_from_the_rows():
+      lines = summarize_loan_amounts(COLUMNS, ROWS, (1,)).splitlines()
+      assert lines[0] == "Population: originated loans (action_taken = 1)."
+      assert lines[1] == "Conventional: mean loan amount $671,327, median
+  $455,000, across 88,315 originated loans."
+      assert lines[2] == "USDA RHS/FSA: mean loan amount $241,875, median
+  $245,000, across 16 originated loans."
+      assert "$10,000-bin midpoints" in lines[3]
+      assert len(lines) == 4
+
+  def test_column_order_does_not_matter():
+      columns = list(reversed(COLUMNS))
+      rows = [tuple(reversed(row)) for row in ROWS]
+      assert summarize_loan_amounts(columns, rows, (1,)) ==
+  summarize_loan_amounts(COLUMNS, ROWS, (1,))
+
+  @pytest.mark.parametrize("codes", [(), (3,), (1, 3)])
+  def test_only_originated_loans(codes):
+      with pytest.raises(ValueError, match="originated loans only"):
+          summarize_loan_amounts(COLUMNS, ROWS, codes)
+
+  def test_missing_columns():
+      with pytest.raises(ValueError, match="missing columns"):
+          summarize_loan_amounts(["loan_type", "loans"], [("FHA", 1)], (1,))
+
+  def test_no_rows():
+      assert summarize_loan_amounts(COLUMNS, [], (1,)) == "No matching
+  originated loans were found."
+
+  def test_zero_count_group():
+      text = summarize_loan_amounts(COLUMNS, [("VA", 3, None, None, 0)], (1,))
+      assert "VA: no matching originated loans." in text
+
+  def test_missing_statistics_in_nonempty_group():
+      with pytest.raises(ValueError, match="missing loan amount statistics"):
+          summarize_loan_amounts(COLUMNS, [("VA", 3, None, 655000.0, 10)],
+  (1,))
+
+  def test_rejects_more_than_one_row_per_loan_type():
+      rows = [("Conventional", 1, 672412.0, 455000.0, 84414), ("Conventional",
+  1, 647861.0, 415000.0, 3901)]
+      with pytest.raises(ValueError, match="more than one row for a loan
+  type"):
+          summarize_loan_amounts(COLUMNS, rows, (1,))
+
+  def test_rejects_codes_in_place_of_labels():
+      rows = [(1, 1, 671327.46, 455000.0, 88315)]
+      with pytest.raises(ValueError, match="labels, not codes"):
+          summarize_loan_amounts(COLUMNS, rows, (1,))
+
+  def test_truncated_result_is_flagged():
+      text = summarize_loan_amounts(COLUMNS, ROWS, (1,), truncated=True)
+      assert text.endswith("this summary is incomplete.")
+
+  This may or may not be related to the current task.</ide_selection>
+
+❯ nice - add four required loan-amount column aliases to domain_rules.md.
+  change the summary’s opening to “Record scope: originated loans (action_taken
+  = 1). Other query filters are shown in the SQL” also uppdate the affected
+  tests and run the suite. don't do live API calls
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+⏺ Bash(.venv/bin/python - <<'EOF'
+      from pathlib import Path…)
+  ⎿  Updated backend/answer_text.py (+4 -1)
+      23      if len(set(labels)) != len(labels):
+      24          raise ValueError("The result has more than one row for 
+          a loan type.")
+      25  
+      26 -    sentences = ["Population: originated loans (action_taken = 
+         -1)."]                                                          
+      26 +    sentences = [                                              
+      27 +        "Record scope: originated loans (action_taken = 1). "  
+      28 +        "Other query filters are shown in the SQL."            
+      29 +    ]                                                          
+      30  
+      31      for row in rows:
+      32          record = dict(zip(columns, row))
+  ⎿  Updated backend/context/domain_rules.md (+3 -0)
+      16  
+      17  - For average loan amount, return the mean, median, and record 
+          count.
+      18    Amounts are in dollars and are published $10,000-bin midpoint
+          s.
+      19 +- For loan amount statistics by loan type, name the result colu
+         +mns                                                            
+      20 +  loan_type (the label from loan_type_labels), mean_loan_amount
+         +,                                                              
+      21 +  median_loan_amount, and record_count.                        
+      22  - For denial reasons, join denial_reasons to applications using
+           row_id.
+      23    Count distinct records for each reason.
+      24  - Use all reasons in the prepared table, not just slot 1.
+  ⎿  Updated tests/test_answer_text.py (+1 -1)
+      12  
+      13  def test_summary_lines_come_from_the_rows():
+      14      lines = summarize_loan_amounts(COLUMNS, ROWS, (1,)).splitli
+          nes()
+      15 -    assert lines[0] == "Population: originated loans (action_ta
+         -ken = 1)."                                                     
+      15 +    assert lines[0] == "Record scope: originated loans (action_
+         +taken = 1). Other query filters are shown in the SQL."         
+      16      assert lines[1] == "Conventional: mean loan amount $671,327
+          , median $455,000, across 88,315 originated loans."
+      17      assert lines[2] == "USDA RHS/FSA: mean loan amount $241,875
+          , median $245,000, across 16 originated loans."
+      18      assert "$10,000-bin midpoints" in lines[3]
+  ⎿  Updated tests/test_pipeline.py (+1 -1)
+      146      result, record = ask(guard, context, sql_reply(LIVE_LOAN_A
+           MOUNT_SQL))
+      147      assert result.status == "answered" and result.answer_note 
+           is None
+      148      lines = result.answer_text.splitlines()
+      149 -    assert lines[0] == "Population: originated loans (action_t
+          -aken = 1)."                                                   
+      149 +    assert lines[0] == "Record scope: originated loans (action
+          +_taken = 1). Other query filters are shown in the SQL."       
+      150      for code, label in reference_checks.loan_types.items():
+      151          stats = reference["amounts"][code]
+      152          expected = (f"{label}: mean loan amount ${stats['mean'
+           ]:,.0f}, median ${stats['median']:,.0f}, "
+  ⎿  (timeout 10m)
+
+⏺ I made both changes and updated the two tests that check the opening line. All
+  232 tests pass. No API calls, nothing committed.
+
+  - domain_rules.md (backend/context/domain_rules.md#L19-L21): a new
+    Calculations rule says that loan amount statistics by loan type use the
+    columns loan_type (the label from loan_type_labels), mean_loan_amount,
+    median_loan_amount and record_count. These are the four names the summary
+    needs.
+  - answer_text.py (backend/answer_text.py#L26-L29): the summary now opens with
+    "Record scope: originated loans (action_taken = 1). Other query filters are
+    shown in the SQL." Your wording had no full stop at the end; I added one so
+    it matches the other lines.
+  - Tests: the opening-line checks in test_answer_text.py
+    (tests/test_answer_text.py#L15) and test_pipeline.py
+    (tests/test_pipeline.py#L149) now expect the new text.
+
+  The rule changes the system prompt, so the next live request will log a new
+  prompt version instead of d3a2e4539862. The smoke-test doc still describes the
+  earlier runs accurately. Whether the model actually uses the four column
+  names won't be confirmed until the next live run or the evaluation.
+
+❯ <ide_opened_file>The user opened the file
+  /Users/azizzeynalli/hmda-text-to-sql/backend/answer_text.py in the IDE. This
+  may or may not be related to the current task.</ide_opened_file>
+
+❯ review summarize_denial_reasons function in answer_text.py for correctness
+  and also edge cases. explain issues if there are some. wire it into the
+  pipeline and CLI. compare against saved denial result and independent
+  reference, add offline tests, and run full suite.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I'll check the function against the saved denial rerun, and probe the edge
+  cases I suspect, before changing anything.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I found five issues with the summarization logic—wrong KeyError instead of
+  ValueError, silently dropped/duplicated rows, SQL-order-dependent ranking, and
+  NULL crashing with TypeError—plus a missing truncation check. I'll fix these
+  in place: validate columns and row types, reject duplicates/invalid counts,
+  rank by count in code, refuse truncated results, and verify counts never
+  exceed the total, all while keeping your wording unchanged.
+
+⏺ Bash(.venv/bin/python - <<'EOF'
+      from pathlib import Path…)
+  ⎿  Updated backend/answer_text.py (+42 -6)
+      59  
+      60      return "\n".join(sentences)
+      61  
+      62 -def summarize_denial_reasons(columns, rows, population_codes): 
+      62 +DENIAL_COLUMNS = frozenset({                                   
+      63 +    "row_type",                                                
+      64 +    "label",                                                   
+      65 +    "record_count",                                            
+      66 +})                                                             
+      67 +NO_REASON_STATUSES = frozenset({"exempt", "not_applicable", "bl
+         +ank"})                                                         
+      68 +                                                               
+      69 +                                                               
+      70 +def summarize_denial_reasons(columns, rows, population_codes, t
+         +runcated=False):                                               
+      71      if set(population_codes) != {3}:
+      72          raise ValueError("Only denied applications (action 3) a
+          re supported.")
+      73  
+      74 +    if not DENIAL_COLUMNS.issubset(columns):                   
+      75 +        raise ValueError("The result is missing columns needed 
+         +for this summary.")                                            
+      76 +    #a cut-off result could be missing the total or some reason
+         +s                                                              
+      77 +    if truncated:                                              
+      78 +        raise ValueError("The result was truncated, so a summar
+         +y would be incomplete.")                                       
+      79 +                                                               
+      80      reasons = []
+      81      statuses = {}
+      68 -    total = None                                               
+      82 +    totals = []                                                
+      83  
+      84      for row in rows:
+      85          record = dict(zip(columns, row))
+     ...
+       87          label = record["label"]
+       88          count = record["record_count"]
+       89  
+       90 +        if not isinstance(count, int) or isinstance(count, boo
+          +l) or count < 0:                                              
+       91 +            raise ValueError("Every row needs a whole-number r
+          +ecord_count of 0 or more.")                                   
+       92 +                                                              
+       93          if kind == "reason":
+       94 +            if not isinstance(label, str):                    
+       95 +                raise ValueError("Reason rows need text labels
+          +.")                                                           
+       96              reasons.append((label, count))
+       97          elif kind == "no_reason_status":
+     … 34 more lines (ctrl+o to expand)
+  ⎿  Updated backend/pipeline.py (+16 -8)
+       9  prompt tells it to write without numbers), or a clarifying ques
+          tion or refusal message.
+      10  
+      11  answer_text is a plain-language summary written by code from th
+          e executed rows, only for result
+      12 -shapes with a summary function (so far: loan amount statistics 
+         -by loan type for originated loans).                            
+      12 +shapes with a summary function: loan amount statistics by loan 
+         +type for originated loans, and                                 
+      13 +denial reasons with reporting-status totals for denied applicat
+         +ions.                                                          
+      14  Otherwise it is None and answer_note says why; the rows are sti
+          ll the answer.
+      15  
+      16  Statuses:
+     ...
+      28  from dataclasses import dataclass
+      29  from datetime import datetime, timezone
+      30  
+      30 -from answer_text import LOAN_AMOUNT_COLUMNS, summarize_loan_amo
+         -unts                                                           
+      31 +from answer_text import DENIAL_COLUMNS, LOAN_AMOUNT_COLUMNS, su
+         +mmarize_denial_reasons, summarize_loan_amounts                 
+      32  from model_client import ModelError
+      33  from population import Population, PopulationError, check_decla
+          red, derive_population
+      34  from reply import ReplyError, SqlReply, parse_reply
+     ...
+      163  
+      164  NO_SUMMARY = "No plain-language summary is available for this 
+           kind of result yet; see the rows."
+      165  
+      166 +# (population codes, required columns, summary function), trie
+          +d in order.                                                   
+      167 +SUMMARIES = [                                                 
+      168 +    ((1,), LOAN_AMOUNT_COLUMNS, summarize_loan_amounts),      
+      169 +    ((3,), DENIAL_COLUMNS, summarize_denial_reasons),         
+      170 +]                                                             
+      171 +                                                              
+      172  
+      173  def _answer_text(result):
+      174      """(answer_text, answer_note) for an answered query. Never
+            changes the status or the rows."""
+      175      rows = result.result
+      169 -    if result.population != Population("codes", (1,)) or not L
+          -OAN_AMOUNT_COLUMNS.issubset(rows.columns):                    
+      170 -        return None, NO_SUMMARY                               
+      171 -    try:                                                      
+      172 -        return summarize_loan_amounts(rows.columns, rows.rows,
+          - result.population.codes, rows.truncated), None               
+      173 -    except ValueError as error:                               
+      174 -        return None, f"No summary: {error}"                   
+      176 +    for codes, columns, summarize in SUMMARIES:               
+      177 +        if result.population == Population("codes", codes) and
+          + columns.issubset(rows.columns):                              
+      178 +            try:                                              
+      179 +                return summarize(rows.columns, rows.rows, resu
+          +lt.population.codes, rows.truncated), None                    
+     … 6 more lines (ctrl+o to expand)
+
+⏺ Bash(.venv/bin/python - <<'EOF'
+      from pathlib import Path…)
+  ⎿  Updated backend/answer_text.py (+1 -0)
+      59  
+      60      return "\n".join(sentences)
+      61  
+      62 +                                                               
+      63  DENIAL_COLUMNS = frozenset({
+      64      "row_type",
+      65      "label",
+
+⏺ The summary of the saved rerun matches the reference: the total, all nine
+  reasons in ranked order, and the three status counts. Next, the offline tests.
+
+⏺ Bash(cat >> tests/test_answer_text.py <<'EOF'…)
+  ⎿  Updated tests/test_answer_text.py (+87 -1)
+      1  """Tests for backend/answer_text.py (no database needed)."""
+      2  import pytest
+      3  
+      4 -from answer_text import summarize_loan_amounts                  
+      4 +from answer_text import summarize_denial_reasons, summarize_loan
+        +_amounts                                                        
+      5  
+      6  COLUMNS = ["loan_type", "loan_type_code", "mean_loan_amount", "m
+         edian_loan_amount", "record_count"]
+      7  ROWS = [
+     ...
+       65  def test_truncated_result_is_flagged():
+       66      text = summarize_loan_amounts(COLUMNS, ROWS, (1,), truncat
+           ed=True)
+       67      assert text.endswith("this summary is incomplete.")
+       68 +                                                              
+       69 +                                                              
+       70 +# --- Denial reasons -----------------------------------------
+          +---------------------------------                             
+       71 +                                                              
+       72 +DENIAL_COLUMNS = ["row_type", "sort_group", "reason_code", "la
+          +bel", "record_count"]                                         
+       73 +DENIAL_ROWS = [                                               
+       74 +    ("reason", 1, 1, "Debt-to-income ratio", 17133),          
+       75 +    ("reason", 1, 3, "Credit history", 7309),                 
+       76 +    ("reason", 1, 8, "Mortgage insurance denied", 10),        
+       77 +    ("no_reason_status", 2, None, "exempt", 156),             
+       78 +    ("no_reason_status", 2, None, "blank", 0),                
+       79 +    ("no_reason_status", 2, None, "not_applicable", 0),       
+       80 +    ("total", 3, None, "total denied applications", 39848),   
+       81 +]                                                             
+       82 +                                                              
+       83 +                                                              
+       84 +def test_denial_summary_lines_come_from_the_rows():           
+       85 +    assert summarize_denial_reasons(DENIAL_COLUMNS, DENIAL_ROW
+          +S, (3,)).splitlines() == [                                    
+       86 +        "Denied applications only (action_taken = 3). Other fi
+          +lters are shown in the SQL.",                                 
+       87 +        "Total matching denied records: 39,848",              
+       88 +        "Debt-to-income ratio: 17,133 records.",              
+       89 +        "Credit history: 7,309 records.",                     
+       90 +        "Mortgage insurance denied: 10 records.",             
+       91 +        "Without reported reasons: 156 exempt, 0 not applicabl
+          +e, 0 blank.",                                                 
+       92 +        "A record can cite several reasons, so reason counts o
+          +verlap.",                                                     
+       93 +    ]                                                         
+       94 +                                                              
+       95 +                                                              
+       96 +def test_denial_reasons_are_ranked_whatever_the_sql_order():  
+     … 57 more lines (ctrl+o to expand)
+
+⏺ Next, the pipeline and CLI tests. The pipeline test uses the exact SQL from
+  the live rerun, read once from the log and pasted in as a constant.
+
+⏺ Bash(.venv/bin/python - <<'EOF'
+      import json…)
+  ⎿  Updated tests/test_pipeline.py (+43 -1)
+      155      assert record["answer_text"] == result.answer_text and rec
+           ord["answer_note"] is None
+      156  
+      157  
+      158 +# The SQL from the live denial rerun (docs/llm-smoke-tests.md,
+          + run 3), line breaks added.                                   
+      159 +LIVE_DENIAL_SQL = """                                         
+      160 +SELECT 'reason' AS row_type, 1 AS sort_group, CAST(d.reason_co
+          +de AS INTEGER) AS reason_code, l.label AS label, COUNT(DISTINC
+          +T a.row_id) AS record_count FROM applications a JOIN denial_re
+          +asons d ON d.row_id = a.row_id JOIN denial_reason_labels l ON 
+          +l.code = d.reason_code WHERE a.action_taken = 3 GROUP BY d.rea
+          +son_code, l.label                                             
+      161 +UNION ALL                                                     
+      162 +SELECT 'no_reason_status' AS row_type, 2 AS sort_group, CAST(N
+          +ULL AS INTEGER) AS reason_code, 'exempt' AS label, COUNT(*) AS
+          + record_count FROM applications WHERE action_taken = 3 AND den
+          +ial_reason_status = 'exempt'                                  
+      163 +UNION ALL                                                     
+      164 +SELECT 'no_reason_status' AS row_type, 2 AS sort_group, CAST(N
+          +ULL AS INTEGER) AS reason_code, 'not_applicable' AS label, COU
+          +NT(*) AS record_count FROM applications WHERE action_taken = 3
+          + AND denial_reason_status = 'not_applicable'                  
+      165 +UNION ALL                                                     
+      166 +SELECT 'no_reason_status' AS row_type, 2 AS sort_group, CAST(N
+          +ULL AS INTEGER) AS reason_code, 'blank' AS label, COUNT(*) AS 
+          +record_count FROM applications WHERE action_taken = 3 AND deni
+          +al_reason_status = 'blank'                                    
+      167 +UNION ALL                                                     
+      168 +SELECT 'total' AS row_type, 3 AS sort_group, CAST(NULL AS INTE
+          +GER) AS reason_code, 'total denied applications' AS label, COU
+          +NT(*) AS record_count FROM applications WHERE action_taken = 3
+          + ORDER BY sort_group, record_count DESC, reason_code          
+      169 +"""                                                           
+      170 +                                                              
+      171 +                                                              
+      172 +def test_denial_answer_text_matches_reference(guard, context, 
+          +reference):                                                   
+      173 +    result, record = ask(guard, context, sql_reply(LIVE_DENIAL
+          +_SQL, codes=(3,)))                                            
+      174 +    assert result.status == "answered" and result.answer_note 
+          +is None                                                       
+      175 +    labels = dict(guard.validate_and_run("SELECT code, label F
+          +ROM denial_reason_labels").rows)                              
+      176 +    expected = reference["denials"]                           
+      177 +    reason_lines = [f"{labels[int(code)]}: {count:,} records."
+      178 +                    for code, count in expected["reasons"].ite
+          +ms() if count]                                                
+      179 +    assert result.answer_text.splitlines() == [               
+      180 +        "Denied applications only (action_taken = 3). Other fi
+          +lters are shown in the SQL.",                                 
+      181 +        f"Total matching denied records: {expected['records']:
+          +,}",                                                          
+      182 +        *reason_lines,                                        
+      183 +        f"Without reported reasons: {expected['exempt']:,} exe
+          +mpt, "                                                        
+      184 +        f"{expected['not_applicable']:,} not applicable, {expe
+          +cted['blank']:,} blank.",                                     
+      185 +        "A record can cite several reasons, so reason counts o
+          +verlap.",                                                     
+      186 +    ]                                                         
+      187 +    assert record["answer_text"] == result.answer_text        
+      188 +                                                              
+      189 +                                                              
+      190 +def test_cli_prints_the_answer_text(guard, context, capsys):  
+      191 +    import ask as cli                                         
+      192 +                                                              
+      193 +    result, _ = ask(guard, context, sql_reply(LIVE_DENIAL_SQL,
+          + codes=(3,)))                                                 
+      194 +    cli.print_result(result)                                  
+     … 13 more lines (ctrl+o to expand)
+  ⎿  (timeout 10m)
+
+⏺ All 256 tests pass. Last, the README line.
+
+⏺ Bash(.venv/bin/python - <<'EOF'
+      from pathlib import Path…)
+  ⎿  Updated README.md (+1 -1)
+      11  - population checks and request logging
+      12  - offline pipeline tests using fake model
+      13  - live smoke tests for both assignment examples (see docs/llm-s
+          moke-tests.md)
+      14 -- plain-language answer for loan amounts by loan type, written 
+         -by code from the result rows (`backend/answer_text.py`)        
+      14 +- plain-language answers for loan amounts by loan type and for 
+         +denial reasons, written by code from the result rows (`backend/
+         +answer_text.py`)                                               
+      15  
+      16  Will be implemented:
+      17  - Plain-language answers for other result types, and user-facin
+          g caveats
+
+⏺ summarize_denial_reasons is now wired into the pipeline and the CLI, with
+  fixes for the issues below. Run on the saved denial rerun, its summary matches
+  the independent reference on every number. All 256 tests pass (24 new). No
+  API calls, nothing committed.
+
+  Issues found
+
+  On the saved rerun, your function's output was already correct. I fed it
+  broken inputs and confirmed five problems:
+
+  1. A missing column crashes the pipeline. A result with records instead of
+     record_count raised KeyError, which the pipeline doesn't catch. Our own
+     test SQL uses records.
+  2. Unexpected rows were silently dropped. A row type other than the three
+     expected was ignored, so the summary could leave out part of the result
+     without saying so.
+  3. Duplicates were accepted.
+     - A second total row replaced the first, giving "Total: 1".
+     - A reason listed twice (for example, when also grouped by county) was
+       printed twice.
+     - A second status row overwrote the first.
+  4. The ranking came from the SQL's order. If the SQL sorted by code, the
+     "main" reasons came out unranked.
+  5. A NULL count crashed with TypeError.
+
+  There was also no truncation check: a cut-off result could be missing its
+  total row or some reasons.
+
+  What I changed in answer_text.py (backend/answer_text.py#L63-L137)
+
+  - Missing columns: the function checks the required columns (DENIAL_COLUMNS)
+    first and raises ValueError, like the loan-amount summary.
+  - Invalid rows: it rejects unknown row types, duplicate totals, statuses and
+    reasons, counts that aren't whole numbers of 0 or more, and reasons without
+    a text label.
+  - Ranking: it sorts reasons by count in code. Ties keep the SQL's order.
+  - Truncation: it refuses truncated results.
+  - Consistency: it checks that no reason count, and no sum of status counts,
+    exceeds the total.
+
+  Your wording is unchanged.
+
+  Wiring
+
+  - Pipeline: pipeline.py (backend/pipeline.py) now tries each summary in turn.
+    It uses the loan summary for population [1] and the denial summary for [3],
+    each only when the result has its required columns. If a summary refuses,
+    the rows are still returned, with a note explaining why there's no summary.
+  - CLI: the CLI already printed answer_text above the rows. A new test confirms
+    it does so for the denial summary.
+
+  Comparison
+
+  - Saved rerun: the summary's numbers match the reference on all 13 values: the
+    total 39,848, the nine reasons in rank order, and exempt 156, not
+    applicable 0, blank 0.
+  - Offline test: the same comparison now runs automatically. It sends the exact
+    SQL from the rerun (taken from the log) through the fake model and checks
+    the full summary text against the reference.
+
+  Decisions for you
+
+  - Column names (recommended). The denial summary needs the columns row_type,
+    label and record_count, and the status rows' label must be exactly exempt,
+    not_applicable or blank. The rerun used these names, but your rules don't
+    ask for them, so another run could use different ones and get no summary. I
+    suggest adding a line to the denial rule in domain_rules.md, like the one
+    you added for loan amounts.
+  - Wording consistency (minor). The denial summary opens with "Denied
+    applications only (action_taken = 3). Other filters are shown in the SQL."
+    The loan summary now says "Record scope: … Other query filters are shown in
+    the SQL." Also, the total line is the only line without a full stop. Say if
+    you want them aligned.
+
+❯ add denial-summary result contract to domain_rules.md: columns 'row_type',
+  'label', and 'record_count'. status labels exactly 'exempt',
+  'not_applicable', and 'blank'. keep current wording
+
+  run the tests, no API calls or other changes
+  Searched for 1 pattern, read 1 file (ctrl+o to expand)
+
+⏺ Update(backend/context/domain_rules.md)
+  ⎿  Added 3 lines
+      34      blank, counted from applications, since those records are a
+          bsent
+      35      from denial_reasons. Return a row even when the count is 0.
+      36    - 'total': one row with the number of records in the populati
+          on.
+      37 +- For that denial result, name the columns row_type, label, and
+      38 +  record_count. In 'no_reason_status' rows, label is exactly 'e
+         +xempt',                                                        
+      39 +  'not_applicable', or 'blank'.                                
+      40  - Never add up the reason rows; they overlap.
+      41  - Do not hardcode numerical results.
+      42  - Return counts only for denial reasons. Rates and percentages 
+          are
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I added the denial-summary result contract to domain_rules.md
+  (backend/context/domain_rules.md#L37-L39), right after the description of the
+  combined denial result:
+
+  ▎ For that denial result, name the columns row_type, label, and record_count.
+  ▎ In 'no_reason_status' rows, label is exactly 'exempt', 'not_applicable', or
+  ▎ 'blank'.
+
+  The summary wording is unchanged and I touched no other files. All 256 tests
+  pass.
+
+  The prompt has changed, so the next live request will log a new prompt
+  version. Nothing confirms the model follows the new contract until the next
+  live run or the evaluation. Nothing is committed.

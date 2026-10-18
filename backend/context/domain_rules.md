@@ -16,6 +16,9 @@
 
 - For average loan amount, return the mean, median, and record count.
   Amounts are in dollars and are published $10,000-bin midpoints.
+- For loan amount statistics by loan type, name the result columns
+  loan_type (the label from loan_type_labels), mean_loan_amount,
+  median_loan_amount, and record_count.
 - For denial reasons, join denial_reasons to applications using row_id.
   Count distinct records for each reason.
 - Use all reasons in the prepared table, not just slot 1.
@@ -31,6 +34,9 @@
     blank, counted from applications, since those records are absent
     from denial_reasons. Return a row even when the count is 0.
   - 'total': one row with the number of records in the population.
+- For that denial result, name the columns row_type, label, and
+  record_count. In 'no_reason_status' rows, label is exactly 'exempt',
+  'not_applicable', or 'blank'.
 - Never add up the reason rows; they overlap.
 - Do not hardcode numerical results.
 - Return counts only for denial reasons. Rates and percentages are
@@ -67,7 +73,8 @@
 - Use plain table names without schema prefixes.
 - Join label tables when displaying code meanings.
 - Put action_taken filters directly in the WHERE clause of every
-  SELECT that reads applications. Every such SELECT needs the same filter.
+  SELECT that reads applications. Every such SELECT must use the same 
+  action_taken population. For all records, omit the action_taken filter.
 - Use = or IN with literal action codes. Combine other filters with AND.
 - Do not put population filters inside OR, NOT, CASE, aggregate FILTER,
   HAVING, JOIN conditions, subqueries, or outer queries over CTEs.

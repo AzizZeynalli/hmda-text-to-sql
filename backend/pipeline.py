@@ -8,6 +8,11 @@ Every number a caller may show comes from PipelineResult.result (the executed qu
 reply contributes only the SQL, its declared population, assumptions and explanation (which the
 prompt tells it to write without numbers), or a clarifying question or refusal message.
 
+answer_text is a plain-language summary written by code from the executed rows, only for result
+shapes with a summary function: loan amount statistics by loan type for originated loans, and
+denial reasons with reporting-status totals for denied applications.
+Otherwise it is None and answer_note says why; the rows are still the answer.
+
 Statuses:
   answered               the query ran; result holds the rows
   clarification          the model asked a clarifying question (no SQL)
@@ -23,8 +28,9 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
+from answer_text import DENIAL_COLUMNS, LOAN_AMOUNT_COLUMNS, summarize_denial_reasons, summarize_loan_amounts
 from model_client import ModelError
-from population import PopulationError, check_declared, derive_population
+from population import Population, PopulationError, check_declared, derive_population
 from reply import ReplyError, SqlReply, parse_reply
 from sql_guard import GuardError
 
@@ -45,6 +51,8 @@ class PipelineResult:
     population: object = None         # Population derived from the SQL (answered queries)
     result: object = None             # sql_guard.QueryResult
     error: StageError | None = None
+    answer_text: str | None = None    # summary written by code from result rows
+    answer_note: str | None = None    # why there is no answer_text
 
     @property
     def sql(self):
@@ -78,6 +86,8 @@ def _record(result, *, model, context, response, model_latency, started_at, tota
         "population": _population_dict(result.population),
         "error": None if result.error is None else vars(result.error),
         "result": None,
+        "answer_text": result.answer_text,
+        "answer_note": result.answer_note,
     }
     if response is not None:
         entry.update(api_request_id=response.request_id, usage=response.usage,
@@ -147,7 +157,29 @@ def _run(question, guard, model, context):
         return result, response, response.latency_seconds
 
     result.status = "answered"
+    result.answer_text, result.answer_note = _answer_text(result)
     return result, response, response.latency_seconds
+
+
+NO_SUMMARY = "No plain-language summary is available for this kind of result yet; see the rows."
+
+# (population codes, required columns, summary function), tried in order.
+SUMMARIES = [
+    ((1,), LOAN_AMOUNT_COLUMNS, summarize_loan_amounts),
+    ((3,), DENIAL_COLUMNS, summarize_denial_reasons),
+]
+
+
+def _answer_text(result):
+    """(answer_text, answer_note) for an answered query. Never changes the status or the rows."""
+    rows = result.result
+    for codes, columns, summarize in SUMMARIES:
+        if result.population == Population("codes", codes) and columns.issubset(rows.columns):
+            try:
+                return summarize(rows.columns, rows.rows, result.population.codes, rows.truncated), None
+            except ValueError as error:
+                return None, f"No summary: {error}"
+    return None, NO_SUMMARY
 
 
 def answer_question(question, *, guard, model, context, recorder=None):

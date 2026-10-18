@@ -49,6 +49,10 @@ def print_result(result):
     if result.error is not None and result.status not in {"sql_rejected", "population_unverified",
                                                           "population_mismatch"}:
         print(f"Error ({result.error.stage}/{result.error.category}): {result.error.message}")
+    if result.answer_text:
+        print("\nAnswer:\n" + result.answer_text)
+    elif result.answer_note:
+        print(f"\nAnswer: {result.answer_note}")
     if result.result is not None:
         rows = result.result
         print(f"\nRows ({len(rows.rows)}{', truncated' if rows.truncated else ''}):")
@@ -69,6 +73,8 @@ def to_json(result):
         "columns": None if result.result is None else result.result.columns,
         "rows": None if result.result is None else [list(row) for row in result.result.rows],
         "truncated": None if result.result is None else result.result.truncated,
+        "answer_text": result.answer_text,
+        "answer_note": result.answer_note,
     }
 
 

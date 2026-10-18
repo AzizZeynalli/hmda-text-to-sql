@@ -130,6 +130,98 @@ def test_combined_denial_query_accounts_for_every_record(guard, context, referen
     assert expected["with_reasons"] + sum(statuses.values()) == totals[0]
 
 
+# --- Answer text is written by code from the executed rows ----------------------------------
+
+# The SQL from the live smoke test (docs/llm-smoke-tests.md, run 1); its column names match the
+# loan-amount summary.
+LIVE_LOAN_AMOUNT_SQL = """
+SELECT lt.label AS loan_type, a.loan_type AS loan_type_code, AVG(a.loan_amount) AS mean_loan_amount,
+       MEDIAN(a.loan_amount) AS median_loan_amount, COUNT(*) AS record_count
+FROM applications a JOIN loan_type_labels lt ON lt.code = a.loan_type
+WHERE a.action_taken = 1 GROUP BY lt.label, a.loan_type ORDER BY a.loan_type
+"""
+
+
+def test_loan_amount_answer_text_matches_reference(guard, context, reference):
+    result, record = ask(guard, context, sql_reply(LIVE_LOAN_AMOUNT_SQL))
+    assert result.status == "answered" and result.answer_note is None
+    lines = result.answer_text.splitlines()
+    assert lines[0] == "Record scope: originated loans (action_taken = 1). Other query filters are shown in the SQL."
+    for code, label in reference_checks.loan_types.items():
+        stats = reference["amounts"][code]
+        expected = (f"{label}: mean loan amount ${stats['mean']:,.0f}, median ${stats['median']:,.0f}, "
+                    f"across {stats['count']:,} originated loans.")
+        assert expected in lines
+    assert record["answer_text"] == result.answer_text and record["answer_note"] is None
+
+
+# The SQL from the live denial rerun (docs/llm-smoke-tests.md, run 3), line breaks added.
+LIVE_DENIAL_SQL = """
+SELECT 'reason' AS row_type, 1 AS sort_group, CAST(d.reason_code AS INTEGER) AS reason_code, l.label AS label, COUNT(DISTINCT a.row_id) AS record_count FROM applications a JOIN denial_reasons d ON d.row_id = a.row_id JOIN denial_reason_labels l ON l.code = d.reason_code WHERE a.action_taken = 3 GROUP BY d.reason_code, l.label
+UNION ALL
+SELECT 'no_reason_status' AS row_type, 2 AS sort_group, CAST(NULL AS INTEGER) AS reason_code, 'exempt' AS label, COUNT(*) AS record_count FROM applications WHERE action_taken = 3 AND denial_reason_status = 'exempt'
+UNION ALL
+SELECT 'no_reason_status' AS row_type, 2 AS sort_group, CAST(NULL AS INTEGER) AS reason_code, 'not_applicable' AS label, COUNT(*) AS record_count FROM applications WHERE action_taken = 3 AND denial_reason_status = 'not_applicable'
+UNION ALL
+SELECT 'no_reason_status' AS row_type, 2 AS sort_group, CAST(NULL AS INTEGER) AS reason_code, 'blank' AS label, COUNT(*) AS record_count FROM applications WHERE action_taken = 3 AND denial_reason_status = 'blank'
+UNION ALL
+SELECT 'total' AS row_type, 3 AS sort_group, CAST(NULL AS INTEGER) AS reason_code, 'total denied applications' AS label, COUNT(*) AS record_count FROM applications WHERE action_taken = 3 ORDER BY sort_group, record_count DESC, reason_code
+"""
+
+
+def test_denial_answer_text_matches_reference(guard, context, reference):
+    result, record = ask(guard, context, sql_reply(LIVE_DENIAL_SQL, codes=(3,)))
+    assert result.status == "answered" and result.answer_note is None
+    labels = dict(guard.validate_and_run("SELECT code, label FROM denial_reason_labels").rows)
+    expected = reference["denials"]
+    reason_lines = [f"{labels[int(code)]}: {count:,} records."
+                    for code, count in expected["reasons"].items() if count]
+    assert result.answer_text.splitlines() == [
+        "Denied applications only (action_taken = 3). Other filters are shown in the SQL.",
+        f"Total matching denied records: {expected['records']:,}",
+        *reason_lines,
+        f"Without reported reasons: {expected['exempt']:,} exempt, "
+        f"{expected['not_applicable']:,} not applicable, {expected['blank']:,} blank.",
+        "A record can cite several reasons, so reason counts overlap.",
+    ]
+    assert record["answer_text"] == result.answer_text
+
+
+def test_cli_prints_the_answer_text(guard, context, capsys):
+    import ask as cli
+
+    result, _ = ask(guard, context, sql_reply(LIVE_DENIAL_SQL, codes=(3,)))
+    cli.print_result(result)
+    output = capsys.readouterr().out
+    assert "\nAnswer:\n" + result.answer_text in output
+    assert output.index("Answer:") < output.index("Rows (13)")
+
+
+@pytest.mark.parametrize("sql, codes, note", [
+    # columns named differently from the summary's contract
+    (baseline.AVERAGE_LOAN_AMOUNT_SQL, (1,), "No plain-language summary"),
+    # denial result with columns named differently from the summary's contract (records, not record_count)
+    (COMBINED_DENIAL_SQL, (3,), "No plain-language summary"),
+    # more than one row per loan type
+    ("SELECT l.label AS loan_type, a.county_code, avg(a.loan_amount) AS mean_loan_amount, "
+     "median(a.loan_amount) AS median_loan_amount, count(*) AS record_count FROM applications a "
+     "JOIN loan_type_labels l ON l.code = a.loan_type WHERE a.action_taken = 1 GROUP BY 1, 2",
+     (1,), "No summary: The result has more than one row for a loan type."),
+])
+def test_no_answer_text_keeps_the_rows(guard, context, sql, codes, note):
+    result, record = ask(guard, context, sql_reply(sql, codes=codes))
+    assert result.status == "answered" and result.result.rows
+    assert result.answer_text is None and result.answer_note.startswith(note)
+    assert record["answer_note"] == result.answer_note
+
+
+def test_no_answer_text_for_other_statuses(guard, context):
+    result, record = ask(guard, context, sql_reply("SELECT avg(credit_score) FROM applications"))
+    assert result.status == "sql_rejected"
+    assert result.answer_text is None and result.answer_note is None
+    assert record["answer_text"] is None
+
+
 # --- Clarifications and refusals run no SQL --------------------------------------------------
 
 def test_clarification(guard, context):

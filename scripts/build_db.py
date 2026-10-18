@@ -6,11 +6,13 @@ The CSV is only read. Every row is kept (including identical rows), and the buil
 instead of repairing data that breaks a documented rule. The database is rebuilt from scratch into
 a temporary file and moved into place only after every check passes.
 
-Tables:
-  raw_lar               all 99 CSV columns as text, plus row_id (for tracing; not for the model)
-  applications          one typed row per CSV row
+Saved tables (the only tables the app database contains):
+  applications          one typed row per CSV row; row_id = data row number in the CSV
   denial_reasons        one row per application per real reason (codes 1-9)
   *_labels              documented code labels
+
+During the build, all 99 CSV columns are loaded as text into a temporary raw_lar table, verified
+against the CSV and validated. It is not saved; the CSV itself remains the source for tracing.
 """
 import argparse
 import csv
@@ -81,6 +83,9 @@ CREATE TABLE action_taken_labels (code UTINYINT PRIMARY KEY, label VARCHAR NOT N
 CREATE TABLE denial_reason_labels (code UTINYINT PRIMARY KEY, label VARCHAR NOT NULL);
 """
 
+SAVED_TABLES = {"applications", "denial_reasons", "loan_type_labels", "action_taken_labels",
+                "denial_reason_labels"}
+
 
 def fail_if_any(con, sql, message):
     """Run a query that selects offending rows; raise with a few examples if it returns any."""
@@ -92,10 +97,10 @@ def fail_if_any(con, sql, message):
 def load_raw(con, csv_path):
     # all_varchar keeps every value as written; the impossible nullstr keeps empty cells as ''
     # instead of NULL, so blanks stay distinguishable from 'NA'. parallel=false reads the file
-    # in order; row order is still verified against Python's csv reader below.
+    # in order; row order is still verified against Python's csv reader below. TEMP: never saved.
     con.execute(
         """
-        CREATE TABLE raw_lar AS
+        CREATE TEMP TABLE raw_lar AS
         SELECT row_number() OVER () AS row_id, *
         FROM read_csv(?, header = true, all_varchar = true, nullstr = '\x01', parallel = false)
         """,
@@ -225,9 +230,23 @@ def validate_typed(con):
                 "denial_reason_status disagrees with the denial_reasons table")
 
 
+def validate_saved_tables(con):
+    """The saved database must contain exactly the approved tables (no raw_lar, no views)."""
+    saved = {name for (name,) in con.execute(
+        "SELECT table_name FROM duckdb_tables() WHERE NOT temporary "
+        "UNION ALL SELECT view_name FROM duckdb_views() WHERE NOT temporary AND NOT internal"
+    ).fetchall()}
+    if saved != SAVED_TABLES:
+        raise ValueError(f"saved tables {sorted(saved)} differ from {sorted(SAVED_TABLES)}")
+
+
 def build(csv_path, db_path):
-    tmp_path = db_path.with_name(db_path.name + ".tmp")
+    # Not "<db>.tmp": DuckDB uses that name as the default spill directory for <db>, so a build
+    # could collide with an app connection that spills to disk.
+    tmp_path = db_path.with_name(db_path.name + ".building")
+    tmp_wal = tmp_path.with_name(tmp_path.name + ".wal")
     tmp_path.unlink(missing_ok=True)
+    tmp_wal.unlink(missing_ok=True)
 
     con = duckdb.connect(str(tmp_path))
     try:
@@ -245,10 +264,13 @@ def build(csv_path, db_path):
             """
         ).fetchone()
         con.execute("DROP TABLE reason_slots")
+        con.execute("DROP TABLE raw_lar")
+        validate_saved_tables(con)
         con.execute("CHECKPOINT")
     except BaseException:
         con.close()
         tmp_path.unlink(missing_ok=True)
+        tmp_wal.unlink(missing_ok=True)
         raise
     con.close()
 

@@ -1794,3 +1794,3487 @@
     existing income note.
   - Record the Sonnet 5.5 constraints above: no temperature setting, structured
     outputs instead of forced tool use, and an explicit effort level.
+
+❯ <ide_opened_file>The user opened the file
+  /Users/azizzeynalli/hmda-text-to-sql/eval/reference_checks.py in the IDE.
+  This may or may not be related to the current task.</ide_opened_file>
+
+❯ review eval/reference_checks.py for correctness and edge cases. its counts
+  match profiling report. explain any issues before changing the code
+
+  Read 1 file (ctrl+o to expand)
+
+⏺ I'll run it and compare the output with the profile report before giving the
+  review.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Your counts are right. I ran the script from the repo root and every number
+  matches docs/data-profile.txt:
+  - All-records counts per loan type: 181,368 / 22,288 / 5,196 / 29.
+  - Originated counts (action 1): 88,315 / 9,128 / 2,346 / 16.
+  - The all-records means and medians, e.g. Conventional mean $601,432 and
+    median $375,000.
+
+  The issues are what the script fails to catch and how much it promises. I
+  haven't changed anything.
+
+  Issues, most important first
+
+  1. Rows can drop out silently (reference_checks.py:25
+  (eval/reference_checks.py#L25)).
+  - The output loop only goes through codes 1–4, so a row with any other
+    loan_type (blank, 5, a stray value) would be counted and then never printed.
+  - No check confirms the groups add up to 208,881.
+  - Today every row has a valid code, so the output is correct, but the script
+    can't prove that. A reference check should fail loudly when coverage or code
+    assumptions break. Example: if a future extract added loan_type = 5, the
+    totals would quietly shrink and every "expected" value would still look
+    plausible.
+
+  2. It only runs from the repo root (reference_checks.py:15
+  (eval/reference_checks.py#L15)).
+  - The CSV path is relative to wherever you start Python. Running python
+    reference_checks.py from inside eval/ fails with FileNotFoundError, as I
+    confirmed.
+  - Fix: build the path from the script's own location.
+
+  3. The cents suggest precision that isn't there (reference_checks.py:40
+  (eval/reference_checks.py#L40)).
+  - Every loan amount is the midpoint of a $10,000 range, so mean=$601,431.62
+    overstates the accuracy. Each row can be off by up to $5,000.
+  - The result is exact for the published values, but it's an approximation of
+    the real loans. The output should say so, consistent with decisions.md.
+  - Showing whole dollars, labelled as computed on rounded amounts, would be
+    more honest.
+
+  4. "All records" doesn't say what it includes. It's every row, which means:
+  - Purchased loans (action 6, 18,527 rows). These aren't applications at all.
+  - Preapproval outcomes (actions 7 and 8).
+  - Denied and withdrawn applications.
+  - The 343 duplicate rows. That's consistent with your decision to keep them,
+    but should be stated.
+
+  This isn't a bug, but which rows count is still an open question in
+  decisions.md. The label should name the action codes, so the expected value
+  can't be mismatched against a tool answer that used a different set of rows.
+
+  5. It isn't usable as an automatic reference yet.
+  - It only prints. The evaluation will need expected values in a
+    machine-readable form, such as JSON keyed by question and group, plus a
+    comparison tolerance.
+  - Median: statistics.median averages the two middle values when the count is
+    even. DuckDB's median does the same, but quantile_disc doesn't. The
+    evaluation should state which definition counts as correct.
+  - Mean: statistics.mean is exact here. DuckDB's AVG on a floating-point column
+    can differ in the last digits, so compare with a small tolerance rather
+    than exact equality.
+
+  6. Minor points.
+  - There's no encoding="utf-8". Harmless today, because I checked and the file
+    is plain ASCII.
+  - All the code runs at module level with no main() function, so importing the
+    file runs the whole check.
+
+  What's already right
+
+  - float() handles the 297 amounts written in scientific notation (1.0805E7).
+  - loan_amount is never NA, and if it ever were, float() would fail loudly,
+    which is the right behaviour.
+  - statistics.mean sums exactly, so there's no rounding error from adding up
+    181k values.
+  - It's deliberately independent of DuckDB and the pipeline. Keep that: an
+    answer key computed by the code under test proves nothing.
+
+  Proposed changes (waiting for your go-ahead)
+
+  1. Build the path from the script's location.
+  2. Add assertions: 208,881 rows read, all loan_type and action_taken codes in
+     the documented sets, and group counts that add up to the total.
+  3. Rename the groups by action code, e.g. "All rows (actions 1–8, incl.
+     purchased loans)" and "Originated (action 1)".
+  4. Print whole dollars, with a note that the values are $10k-bin midpoints.
+  5. Optionally, write the results to a JSON file in eval/ for the evaluation
+     script to compare against, with the median definition and tolerance
+     recorded. Whether 5 should wait until you've decided which rows "average
+     loan amount" covers by default is up to you.
+
+❯ apply changes 1–3 and add a main() guard. add a note that the statistics use
+  published $10k-bin midpoints. display whole dollars, but preserve full
+  precision internally for later comparisons. keep expected row count clearly
+  marked as specific to this dataset.defer JSON export - will do when we build
+  the evaluation harness
+
+⏺ Write(eval/reference_checks.py)
+  ⎿  Added 82 lines, removed 24 lines
+       1  import csv
+       2  from collections import defaultdict
+       3 +from pathlib import Path                                       
+       4  from statistics import mean, median
+       5  
+       6 +DATA_PATH = Path(__file__).resolve().parent.parent / "data" / "
+         +raw" / "county_06037-06083.csv"                                
+       7 +                                                               
+       8 +# Specific to this dataset: 2024 HMDA, Los Angeles + Santa Barb
+         +ara counties                                                   
+       9 +# (county_06037-06083.csv). Update it if the source file change
+         +s.                                                             
+      10 +EXPECTED_ROW_COUNT = 208_881                                   
+      11 +                                                               
+      12  loan_types = {
+      13      "1": "Conventional",
+      14      "2": "FHA",
+     ...
+       16      "4": "USDA RHS/FSA",
+       17  }
+       18  
+       12 -all_records = defaultdict(list)                               
+       13 -originations = defaultdict(list)                              
+       19 +# HMDA action_taken codes 1-8 (originated ... preapproval appr
+          +oved but not accepted).                                       
+       20 +action_taken_codes = {str(code) for code in range(1, 9)}      
+       21  
+       15 -with open("data/raw/county_06037-06083.csv", newline="") as fi
+          -le:                                                           
+       16 -    for row in csv.DictReader(file):                          
+       17 -        loan_type = row["loan_type"]                          
+       18 -        amount = float(row["loan_amount"])                    
+       22 +POPULATIONS = [                                               
+       23 +    ("all", "All rows (action_taken 1-8, incl. purchased loans
+          + and preapprovals)"),                                         
+       24 +    ("originated", "Originated loans (action_taken 1)"),      
+       25 +]                                                             
+       26  
+       20 -        all_records[loan_type].append(amount)                 
+       27  
+       22 -        if row["action_taken"] == "1":                        
+       23 -            originations[loan_type].append(amount)            
+       28 +def load_amounts(path):                                       
+       29 +    """Return ({population: {loan_type: [amounts]}}, row_count
+          +), failing on unknown codes."""                               
+       30 +    groups = {name: defaultdict(list) for name, _ in POPULATIO
+          +NS}                                                           
+       31 +    row_count = 0                                             
+       32  
+       25 -for code, label in loan_types.items():                        
+       26 -    print(f"\n{label}")                                       
+       33 +    with open(path, newline="", encoding="utf-8") as file:    
+       34 +        # start=2: line 1 is the header                       
+       35 +        for line_number, row in enumerate(csv.DictReader(file)
+          +, start=2):                                                   
+       36 +            row_count += 1                                    
+       37 +            loan_type = row["loan_type"]                      
+       38 +            action_taken = row["action_taken"]                
+       39  
+       28 -    for population, groups in [                               
+       29 -        ("All records", all_records),                         
+       30 -        ("Originations only", originations),                  
+       31 -    ]:                                                        
+       32 -        amounts = groups[code]                                
+       40 +            if loan_type not in loan_types:                   
+       41 +                raise ValueError(f"line {line_number}: unknown
+          + loan_type {loan_type!r}")                                    
+       42 +            if action_taken not in action_taken_codes:        
+       43 +                raise ValueError(f"line {line_number}: unknown
+          + action_taken {action_taken!r}")                              
+       44  
+       34 -        if not amounts:                                       
+       35 -            print(f"{population}: no records")                
+       36 -            continue                                          
+       45 +            amount = float(row["loan_amount"])                
+       46 +            groups["all"][loan_type].append(amount)           
+       47 +            if action_taken == "1":                           
+       48 +                groups["originated"][loan_type].append(amount)
+       49  
+       38 -        print(                                                
+       39 -            f"{population}: count={len(amounts)}, "           
+       40 -            f"mean=${mean(amounts):,.2f}, "                   
+       41 -            f"median=${median(amounts):,.2f}"                 
+       42 -        )                                                     
+       50   No newline at end of file
+       51 +    return groups, row_count                                  
+       52 +                                                              
+       53 +                                                              
+       54 +def summarize(amounts):                                       
+       55 +    """Full-precision statistics; rounding happens only when p
+          +rinting."""                                                   
+       56 +    if not amounts:                                           
+       57 +        return {"count": 0, "mean": None, "median": None}     
+       58 +    return {"count": len(amounts), "mean": mean(amounts), "med
+          +ian": median(amounts)}                                        
+       59 +                                                              
+       60 +                                                              
+       61 +def main():                                                   
+       62 +    groups, row_count = load_amounts(DATA_PATH)               
+       63 +                                                              
+       64 +    if row_count != EXPECTED_ROW_COUNT:                       
+       65 +        raise ValueError(f"read {row_count:,} rows, expected {
+          +EXPECTED_ROW_COUNT:,} for this dataset")                      
+       66 +                                                              
+       67 +    grouped_count = sum(len(amounts) for amounts in groups["al
+          +l"].values())                                                 
+       68 +    if grouped_count != row_count:                            
+       69 +        raise ValueError(f"loan_type groups hold {grouped_coun
+          +t:,} rows, but {row_count:,} were read")                      
+       70 +                                                              
+       71 +    results = {                                               
+       72 +        name: {code: summarize(groups[name][code]) for code in
+          + loan_types}                                                  
+       73 +        for name, _ in POPULATIONS                            
+       74 +    }                                                         
+       75 +                                                              
+       76 +    print(f"Rows read: {row_count:,} (matches the expected cou
+          +nt for this dataset)")                                        
+       77 +    print("Note: loan_amount values are the published $10,000-
+          +bin midpoints (e.g. $117,834 is published")                   
+       78 +    print("as $115,000), so these statistics are exact for the
+          + published data but approximate for the")                     
+       79 +    print("underlying loans. Dollars are rounded for display o
+          +nly.")                                                        
+       80 +                                                              
+       81 +    for code, label in loan_types.items():                    
+       82 +        print(f"\n{label}")                                   
+       83 +                                                              
+       84 +        for name, population in POPULATIONS:                  
+       85 +            stats = results[name][code]                       
+       86 +                                                              
+       87 +            if not stats["count"]:                            
+       88 +                print(f"{population}: no records")            
+       89 +                continue                                      
+       90 +                                                              
+       91 +            print(                                            
+       92 +                f"{population}: count={stats['count']:,}, "   
+       93 +                f"mean=${stats['mean']:,.0f}, "               
+       94 +                f"median=${stats['median']:,.0f}"             
+       95 +            )                                                 
+       96 +                                                              
+       97 +    return results                                            
+       98 +                                                              
+       99 +                                                              
+      100 +if __name__ == "__main__":                                    
+      101 +    main()                                                    
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I've applied changes 1–3, the main() guard, the midpoint note and whole-dollar
+  display in eval/reference_checks.py. It now runs correctly from both the repo
+  root and eval/, and the numbers are the same as before, rounded to whole
+  dollars.
+
+  - Path: the CSV path is now built from the script's own location
+    (reference_checks.py:6 (eval/reference_checks.py#L6)), so it no longer
+    depends on where you start Python.
+  - Checks: each check raises a ValueError with a clear message, rather than
+    using assert, which Python can switch off with -O. The script fails if:
+    - any loan_type falls outside 1–4, reported with the CSV line number;
+    - any action_taken falls outside 1–8;
+    - the number of rows read differs from EXPECTED_ROW_COUNT;
+    - the loan-type groups don't add up to the rows read.
+  - Row count: EXPECTED_ROW_COUNT = 208_881 has a comment marking it as specific
+    to this dataset, naming the file and saying to update it if the source
+    changes (reference_checks.py:8-10 (eval/reference_checks.py#L8-L10)).
+  - Labels: the groups are now "All rows (action_taken 1-8, incl. purchased
+    loans and preapprovals)" and "Originated loans (action_taken 1)".
+  - Precision: summarize() keeps the means and medians at full precision, and
+    main() returns them. Rounding to whole dollars happens only when printing,
+    so the evaluation harness can reuse the values later.
+  - Note: the output now begins with a note that the amounts are published
+    $10k-bin midpoints, using the $117,834 → $115,000 example, and that the
+    statistics are exact for the published data but approximate for the
+    underlying loans.
+  - Import guard: importing the module no longer runs the check.
+
+  I tested the failure paths on temporary copies in the scratchpad, leaving the
+  real CSV untouched:
+  - A row changed to loan_type = 5 fails with line 3: unknown loan_type '5'.
+  - A one-row file fails with read 1 rows, expected 208,881 for this dataset.
+
+  JSON export is deferred as you asked. The point about stating the median
+  definition and comparison tolerance still applies when we build the evaluation
+  harness.
+
+❯ <ide_opened_file>The user opened the file
+  /Users/azizzeynalli/hmda-text-to-sql/eval/reference_checks.py in the IDE.
+  This may or may not be related to the current task.</ide_opened_file>
+
+❯ review the denial-reason check in eval/reference_checks.py for correctness
+  and edge cases. is everything looks good? explain any issue before changing
+  code
+
+⏺ I'll run the check and compare its numbers with the profile before reviewing.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The output is correct for this dataset. It matches the profile exactly:
+  - 39,848 denied applications (action 3), and 39,950 when denied preapprovals
+    (action 7) are included.
+  - 156 and 157 rows without a real reason. These are exactly the rows with code
+    1111 (exempt).
+  - Every per-reason count for actions 3 and 7 matches the profile's counts
+    across all four slots, e.g. debt-to-income 17,153 and credit history 7,321.
+
+  I also probed the edge cases directly. Today there are zero rows with a
+  repeated code, zero denied rows with code 10, zero denied rows with all slots
+  blank, zero rows mixing 10/1111 with a real reason, and zero non-denied rows
+  with a real reason. The issues below don't change today's numbers. They're
+  about what the check would silently hide if those assumptions broke, and about
+  how reusable it is as an answer key.
+
+  A finding worth keeping
+
+  Which rows count changes the ranking. With action 3 only, Collateral (6,618)
+  ranks above Credit application incomplete (6,567). Adding the 102 denied
+  preapprovals reverses them (6,621 vs 6,622), because 55 of those 102 cite code
+  7. So whether action 7 counts, still open in decisions.md, changes the ranked
+  answer to "what were the main denial reasons", not just the totals. That
+  makes a good test question for the evaluation.
+
+  Issues, most important first
+
+  1. Data-rule violations are absorbed silently (reference_checks.py:127-128
+  (eval/reference_checks.py#L127-L128)). Codes "", 10 and 1111 are skipped
+  wherever they appear, so:
+  - A denied row with code 10 (not applicable), a fully blank denied row, and an
+    exempt 1111 row all land in one "without a reported reason" count. Today
+    all 157 are 1111, so the line really means "exempt". The output should split
+    these, because 10 or blank on a denied row would contradict the filing
+    rules, while 1111 is legitimate.
+  - 10 or 1111 appearing alongside real reasons would also be accepted without
+    comment. The filing guide says to leave the other slots blank after those
+    codes.
+
+  2. Repeated codes are hidden (reference_checks.py:122
+  (eval/reference_checks.py#L122)).
+  - Using a set counts each application once per reason, which is the right
+    meaning. But it also hides a repeated code, which the filing guide forbids.
+  - Today there are none, so applications and slot counts agree. An answer key
+    should report or reject a repeat rather than quietly fold it in.
+
+  3. Real reasons on non-denied rows are ignored.
+  - Rows outside actions 3 and 7 are skipped entirely. A withdrawn or originated
+    application carrying reason 1–9 would vanish without a trace.
+  - There are zero such rows today, so the check should prove that rather than
+    assume it.
+
+  4. None of main()'s safety checks run here.
+  - This function reads the file again, but doesn't check the row count, so a
+    truncated file would give smaller counts with no error.
+  - Unknown action_taken codes are silently excluded rather than rejected.
+  - Either share the loader's validation or repeat the checks.
+
+  5. The output wouldn't make a complete answer key.
+  - Zero counts: reasons with zero rows aren't printed. Code 8 has only 10, and
+    a narrower group of rows could easily show nothing. An answer key should
+    list all nine codes, including zeros.
+  - Ordering: most_common() orders ties by first appearance in the file. Sorting
+    by count, then code, would make the order deterministic.
+  - No results returned: unlike main(), it returns nothing, so the evaluation
+    harness couldn't reuse the counts later.
+
+  6. Minor inconsistencies with main().
+  - encoding="utf-8-sig" here versus "utf-8" in main().
+  - .strip() here versus none there.
+  - Both are harmless, since the file has no BOM and no whitespace, but the two
+    checks should read the data the same way.
+  - PEP 8 also wants two blank lines between top-level functions.
+
+  What's already right
+
+  - It uses all four reason slots and excludes 10 and 1111, as decisions.md
+    requires.
+  - It handles the 11 rows with an empty slot before a filled one. Every slot is
+    checked, so nothing depends on reasons being packed left.
+  - Unknown codes fail loudly, with the line number.
+  - Both groups of rows are labelled with their action codes.
+  - The closing note makes clear that reason counts overlap.
+
+  Proposed changes (waiting for your go-ahead)
+
+  1. Report separately for each group: exempt-only (1111), not-applicable (10),
+     and all-blank rows. Fail on any 10 or 1111 mixed with real reasons.
+  2. Fail on a repeated code within a row, and keep counting applications per
+     reason.
+  3. Fail if any non-denied row carries a real reason 1–9.
+  4. Check the row count and action_taken codes, either by sharing a validated
+     reader with main() or by repeating the checks.
+  5. Print all nine reasons including zeros, sorted by count and then code, and
+     return the full counts.
+  6. Use the same encoding and stripping in both checks.
+
+❯ apply these changes but keep script simple. share basic CSV validation
+  between both checks , but keep the reference calculations independent of the
+  app pipeline. report exempt, not-applicable, and blank cases separately. fail
+  clearly on inconsistent reason combinations. return counts and use
+  deterministic ordering
+
+  Read 1 file (ctrl+o to expand)
+
+⏺ Write(eval/reference_checks.py)
+  ⎿  Added 128 lines, removed 70 lines
+      1 +"""Independent reference values for the evaluation, computed str
+        +aight from the source CSV.                                      
+      2 +                                                                
+      3 +Deliberately uses only the standard library and never imports th
+        +e app pipeline, so a bug                                        
+      4 +there cannot leak into the expected answers.                    
+      5 +"""                                                             
+      6  import csv
+      7  from collections import Counter, defaultdict
+      8  from pathlib import Path
+     ...
+      24  # HMDA action_taken codes 1-8 (originated ... preapproval appro
+          ved but not accepted).
+      25  action_taken_codes = {str(code) for code in range(1, 9)}
+      26  
+      22 -POPULATIONS = [                                                
+      23 -    ("all", "All rows (action_taken 1-8, incl. purchased loans 
+         -and preapprovals)"),                                           
+      24 -    ("originated", "Originated loans (action_taken 1)"),       
+      25 -]                                                              
+      27 +reason_names = {                                               
+      28 +    "1": "Debt-to-income ratio",                               
+      29 +    "2": "Employment history",                                 
+      30 +    "3": "Credit history",                                     
+      31 +    "4": "Collateral",                                         
+      32 +    "5": "Insufficient cash",                                  
+      33 +    "6": "Unverifiable information",                           
+      34 +    "7": "Credit application incomplete",                      
+      35 +    "8": "Mortgage insurance denied",                          
+      36 +    "9": "Other",                                              
+      37 +}                                                              
+      38  
+      39 +# Codes that must stand alone in denial_reason-1 (FIG: "leave t
+         +he remaining fields blank").                                   
+      40 +NOT_APPLICABLE = "10"                                          
+      41 +EXEMPT = "1111"                                                
+      42  
+      28 -def load_amounts(path):                                        
+      29 -    """Return ({population: {loan_type: [amounts]}}, row_count)
+         -, failing on unknown codes."""                                 
+      30 -    groups = {name: defaultdict(list) for name, _ in POPULATION
+         -S}                                                             
+      43 +                                                               
+      44 +def read_rows(path=DATA_PATH):                                 
+      45 +    """Yield (line_number, row) for each CSV row, after basic v
+         +alidation shared by all checks.                                
+      46 +                                                               
+      47 +    Fails on unknown loan_type / action_taken codes and, once t
+         +he file is exhausted, on a row                                 
+      48 +    count that differs from this dataset's expected count.     
+      49 +    """                                                        
+      50      row_count = 0
+      51  
+      52      with open(path, newline="", encoding="utf-8") as file:
+      53          # start=2: line 1 is the header
+      54          for line_number, row in enumerate(csv.DictReader(file),
+           start=2):
+      55 +            if row["loan_type"] not in loan_types:             
+      56 +                raise ValueError(f"line {line_number}: unknown 
+         +loan_type {row['loan_type']!r}")                               
+      57 +            if row["action_taken"] not in action_taken_codes:  
+      58 +                raise ValueError(f"line {line_number}: unknown 
+         +action_taken {row['action_taken']!r}")                         
+      59 +                                                               
+      60              row_count += 1
+      37 -            loan_type = row["loan_type"]                       
+      38 -            action_taken = row["action_taken"]                 
+      61 +            yield line_number, row                             
+      62  
+      40 -            if loan_type not in loan_types:                    
+      41 -                raise ValueError(f"line {line_number}: unknown 
+         -loan_type {loan_type!r}")                                      
+      42 -            if action_taken not in action_taken_codes:         
+      43 -                raise ValueError(f"line {line_number}: unknown 
+         -action_taken {action_taken!r}")                                
+      63 +    if row_count != EXPECTED_ROW_COUNT:                        
+      64 +        raise ValueError(f"read {row_count:,} rows, expected {E
+         +XPECTED_ROW_COUNT:,} for this dataset")                        
+      65  
+      45 -            amount = float(row["loan_amount"])                 
+      46 -            groups["all"][loan_type].append(amount)            
+      47 -            if action_taken == "1":                            
+      48 -                groups["originated"][loan_type].append(amount) 
+      66  
+      50 -    return groups, row_count                                   
+      67 +# --- Loan amount by loan type --------------------------------
+         +-----------------------------                                  
+      68  
+      69 +AMOUNT_POPULATIONS = [                                         
+      70 +    ("all", "All rows (action_taken 1-8, incl. purchased loans 
+         +and preapprovals)"),                                           
+      71 +    ("originated", "Originated loans (action_taken 1)"),       
+      72 +]                                                              
+      73  
+      74 +                                                               
+      75  def summarize(amounts):
+      76      """Full-precision statistics; rounding happens only when pr
+          inting."""
+      77      if not amounts:
+     ...
+      79      return {"count": len(amounts), "mean": mean(amounts), "medi
+          an": median(amounts)}
+      80  
+      81  
+      60 -def main():                                                    
+      61 -    groups, row_count = load_amounts(DATA_PATH)                
+      82 +def check_loan_amounts():                                      
+      83 +    groups = {name: defaultdict(list) for name, _ in AMOUNT_POP
+         +ULATIONS}                                                      
+      84 +    row_count = 0                                              
+      85  
+      63 -    if row_count != EXPECTED_ROW_COUNT:                        
+      64 -        raise ValueError(f"read {row_count:,} rows, expected {E
+         -XPECTED_ROW_COUNT:,} for this dataset")                        
+      86 +    for _, row in read_rows():                                 
+      87 +        row_count += 1                                         
+      88 +        amount = float(row["loan_amount"])                     
+      89 +        groups["all"][row["loan_type"]].append(amount)         
+      90 +        if row["action_taken"] == "1":                         
+      91 +            groups["originated"][row["loan_type"]].append(amoun
+         +t)                                                             
+      92  
+      93      grouped_count = sum(len(amounts) for amounts in groups["all
+          "].values())
+      94      if grouped_count != row_count:
+     ...
+       96  
+       97      results = {
+       98          name: {code: summarize(groups[name][code]) for code in
+            loan_types}
+       72 -        for name, _ in POPULATIONS                            
+       99 +        for name, _ in AMOUNT_POPULATIONS                     
+      100      }
+      101  
+      102      print(f"Rows read: {row_count:,} (matches the expected cou
+           nt for this dataset)")
+     ...
+      107      for code, label in loan_types.items():
+      108          print(f"\n{label}")
+      109  
+       83 -        for name, population in POPULATIONS:                  
+      110 +        for name, population in AMOUNT_POPULATIONS:           
+      111              stats = results[name][code]
+      112  
+      113              if not stats["count"]:
+     ...
+      122  
+      123      return results
+      124  
+       98 -def check_denial_reasons():                                   
+       99 -    reason_names = {                                          
+      100 -        "1": "Debt-to-income ratio",                          
+      101 -        "2": "Employment history",                            
+      102 -        "3": "Credit history",                                
+      103 -        "4": "Collateral",                                    
+      104 -        "5": "Insufficient cash",                             
+      105 -        "6": "Unverifiable information",                      
+      106 -        "7": "Credit application incomplete",                 
+      107 -        "8": "Mortgage insurance denied",                     
+      108 -        "9": "Other",                                         
+      109 -    }                                                         
+      125  
+      111 -    populations = {                                           
+      112 -        "Denied applications (action 3)": {"3"},              
+      113 -        "Including denied preapprovals (actions 3 and 7)": {"3
+          -", "7"},                                                      
+      114 -    }                                                         
+      126 +# --- Denial reasons -----------------------------------------
+          +------------------------------                                
+      127  
+      116 -    counts = {name: Counter() for name in populations}        
+      117 -    totals = Counter()                                        
+      118 -    without_reason = Counter()                                
+      128 +DENIAL_POPULATIONS = [                                        
+      129 +    ("denied", "Denied applications (action_taken 3)", {"3"}),
+      130 +    ("denied_incl_preapprovals", "Denied incl. denied preappro
+          +vals (action_taken 3 and 7)", {"3", "7"}),                    
+      131 +]                                                             
+      132 +DENIED_ACTIONS = {"3", "7"}                                   
+      133  
+      120 -    with DATA_PATH.open(newline="", encoding="utf-8-sig") as f
+          -ile:                                                          
+      121 -        for line_number, row in enumerate(csv.DictReader(file)
+          -, start=2):                                                   
+      122 -            reasons = set()                                   
+      134  
+      124 -            for i in range(1, 5):                             
+      125 -                code = row[f"denial_reason-{i}"].strip()      
+      135 +def denial_status(line_number, row):                          
+      136 +    """Return (status, reasons) for one row, failing on combin
+          +ations the filing rules forbid.                               
+      137  
+      127 -                if code in ("", "10", "1111"):                
+      128 -                    continue                                  
+      138 +    status is "reasons", "exempt" (1111), "not_applicable" (10
+          +) or "blank" (all slots empty);                               
+      139 +    reasons is the list of real reason codes 1-9.             
+      140 +    """                                                       
+      141 +    codes = [row[f"denial_reason-{i}"] for i in range(1, 5)]  
+      142 +    filled = [code for code in codes if code != ""]           
+      143  
+      130 -                if code not in reason_names:                  
+      131 -                    raise ValueError(                         
+      132 -                        f"Line {line_number}: unknown denial r
+          -eason {code!r}"                                               
+      133 -                    )                                         
+      144 +    for code in filled:                                       
+      145 +        if code not in reason_names and code not in (NOT_APPLI
+          +CABLE, EXEMPT):                                               
+      146 +            raise ValueError(f"line {line_number}: unknown den
+          +ial reason {code!r}")                                         
+      147 +    if len(filled) != len(set(filled)):                       
+      148 +        raise ValueError(f"line {line_number}: denial reason r
+          +epeated within the row: {codes}")                             
+      149 +    if (NOT_APPLICABLE in filled or EXEMPT in filled) and len(
+          +filled) > 1:                                                  
+      150 +        raise ValueError(f"line {line_number}: code 10 or 1111
+          + combined with other reasons: {codes}")                       
+      151  
+      135 -                reasons.add(code)                             
+      152 +    reasons = [code for code in filled if code in reason_names
+          +]                                                             
+      153 +    if reasons and row["action_taken"] not in DENIED_ACTIONS: 
+      154 +        raise ValueError(                                     
+      155 +            f"line {line_number}: action_taken {row['action_ta
+          +ken']} is not a denial "                                      
+      156 +            f"but has denial reasons {reasons}"               
+      157 +        )                                                     
+      158  
+      137 -            action = row["action_taken"].strip()              
+      159 +    if reasons:                                               
+      160 +        return "reasons", reasons                             
+      161 +    if filled == [EXEMPT]:                                    
+      162 +        return "exempt", []                                   
+      163 +    if filled == [NOT_APPLICABLE]:                            
+      164 +        return "not_applicable", []                           
+      165 +    return "blank", []                                        
+      166  
+      139 -            for name, actions in populations.items():         
+      140 -                if action in actions:                         
+      141 -                    totals[name] += 1                         
+      142 -                    counts[name].update(reasons)              
+      167  
+      144 -                    if not reasons:                           
+      145 -                        without_reason[name] += 1             
+      168 +def check_denial_reasons():                                   
+      169 +    totals = Counter()                                        
+      170 +    statuses = {name: Counter() for name, _, _ in DENIAL_POPUL
+          +ATIONS}                                                       
+      171 +    reason_counts = {name: Counter() for name, _, _ in DENIAL_
+          +POPULATIONS}                                                  
+      172  
+      147 -    for name in populations:                                  
+      148 -        print(f"\n{name}")                                    
+      149 -        print(f"Records: {totals[name]:,}")                   
+      150 -        print(f"Without a reported reason (codes 1–9): {withou
+          -t_reason[name]:,}")                                           
+      173 +    for line_number, row in read_rows():                      
+      174 +        status, reasons = denial_status(line_number, row)     
+      175  
+      152 -        for code, count in counts[name].most_common():        
+      153 -            print(f"  {reason_names[code]}: {count:,}")       
+      176 +        for name, _, actions in DENIAL_POPULATIONS:           
+      177 +            if row["action_taken"] in actions:                
+      178 +                totals[name] += 1                             
+      179 +                statuses[name][status] += 1                   
+      180 +                # Each application counts once per reason (rep
+          +eats are rejected above).                                     
+      181 +                reason_counts[name].update(reasons)           
+      182  
+      155 -    print("\nAn application can cite multiple reasons; reason 
+          -counts overlap.")                                             
+      183 +    results = {}                                              
+      184 +    for name, label, _ in DENIAL_POPULATIONS:                 
+      185 +        # All nine reasons, including zeros; highest count fir
+          +st, ties broken by code.                                      
+      186 +        ordered = sorted(reason_names, key=lambda code: (-reas
+          +on_counts[name][code], int(code)))                            
+      187 +        results[name] = {                                     
+      188 +            "records": totals[name],                          
+      189 +            "with_reasons": statuses[name]["reasons"],        
+      190 +            "exempt": statuses[name]["exempt"],               
+      191 +            "not_applicable": statuses[name]["not_applicable"]
+          +,                                                             
+      192 +            "blank": statuses[name]["blank"],                 
+      193 +            "reasons": {code: reason_counts[name][code] for co
+          +de in ordered},                                               
+      194 +        }                                                     
+      195  
+      196 +        r = results[name]                                     
+      197 +        print(f"\n{label}")                                   
+      198 +        print(f"Records: {r['records']:,}")                   
+      199 +        print(f"  With at least one reason (codes 1-9): {r['wi
+          +th_reasons']:,}")                                             
+      200 +        print(f"  Exempt, no reasons reported (code 1111): {r[
+          +'exempt']:,}")                                                
+      201 +        print(f"  Not applicable (code 10): {r['not_applicable
+          +']:,}")                                                       
+      202 +        print(f"  All reason fields blank: {r['blank']:,}")   
+      203 +        print("  Applications citing each reason:")           
+      204 +        for code, count in r["reasons"].items():              
+      205 +            print(f"    {code} {reason_names[code]}: {count:,}
+          +")                                                            
+      206 +                                                              
+      207 +    print("\nAn application can cite up to four reasons, so re
+          +ason counts overlap.")                                        
+      208 +                                                              
+      209 +    return results                                            
+      210 +                                                              
+      211 +                                                              
+      212 +def main():                                                   
+      213 +    return {"loan_amounts": check_loan_amounts(), "denial_reas
+          +ons": check_denial_reasons()}                                 
+      214 +                                                              
+      215 +                                                              
+      216  if __name__ == "__main__":
+      217      main()
+      159 -    check_denial_reasons()                                    
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I've applied the changes to eval/reference_checks.py. It runs cleanly, and
+  every number still matches the profile.
+
+  - Shared validation: both checks now read the file through one function,
+    read_rows(). It fails on an unknown loan_type or action_taken, or if the row
+    count isn't this dataset's 208,881. Neither check strips values any more,
+    and both use utf-8, so they read the data the same way. Stray whitespace
+    would now show up as an unknown code instead of being quietly accepted.
+  - Still independent: a module docstring says the script must never import the
+    app pipeline. It uses only the standard library and the raw CSV.
+  - Inconsistent combinations: denial_status() fails with the line number and
+    the four slot values for:
+    - an unknown code;
+    - a code repeated within a row;
+    - 10 or 1111 combined with any other code;
+    - a real reason 1–9 on a row that isn't a denial (action 3 or 7).
+  - Separate reporting: each group of rows now shows "with at least one reason",
+    "exempt (1111)", "not applicable (10)" and "all blank" separately.
+    - Action 3: 39,692 with a reason, 156 exempt, 0 not applicable, 0 blank.
+    - Actions 3 and 7: 39,793 with a reason, 157 exempt, 0 not applicable, 0
+      blank.
+    - Denied rows with code 10 or all blank are reported, not treated as errors.
+  - Order and results: all nine reasons are printed, including any zeros, sorted
+    by count and then by code. check_denial_reasons() returns these counts, and
+    main() returns the results of both checks.
+  - Structure: the loan-amount check is now check_loan_amounts() and gives the
+    same output as before. main() runs both checks, and the __main__ guard
+    stays.
+
+  I tested each failure path directly on hand-built rows. Each of these raises a
+  clear error: a repeated code, 10 plus a real reason, 1111 plus a real reason,
+  10 with 1111, a reason on an originated loan, and an unknown code. The
+  legitimate cases come back correctly: exempt-only, not applicable only, all
+  blank, a gap like ['1', '', '9', ''], and a purchased loan with code 10.
+
+  The ranking at positions 3–4 still differs by group: Collateral (6,618) comes
+  before Credit application incomplete (6,567) for action 3 alone, and the order
+  flips when action 7 is included (6,622 vs 6,621). Whether action 7 counts is
+  still open in decisions.md, and it decides which ranking counts as correct.
+
+❯ <ide_selection>The user selected the lines 1 to 218 from
+  /Users/azizzeynalli/hmda-text-to-sql/eval/reference_checks.py:
+  """Independent reference values for the evaluation, computed straight from
+  the source CSV.
+
+  Deliberately uses only the standard library and never imports the app
+  pipeline, so a bug
+  there cannot leak into the expected answers.
+  """
+  import csv
+  from collections import Counter, defaultdict
+  from pathlib import Path
+  from statistics import mean, median
+
+  DATA_PATH = Path(__file__).resolve().parent.parent / "data" / "raw" /
+  "county_06037-06083.csv"
+
+  # Specific to this dataset: 2024 HMDA, Los Angeles + Santa Barbara counties
+  # (county_06037-06083.csv). Update it if the source file changes.
+  EXPECTED_ROW_COUNT = 208_881
+
+  loan_types = {
+      "1": "Conventional",
+      "2": "FHA",
+      "3": "VA",
+      "4": "USDA RHS/FSA",
+  }
+
+  # HMDA action_taken codes 1-8 (originated ... preapproval approved but not
+  accepted).
+  action_taken_codes = {str(code) for code in range(1, 9)}
+
+  reason_names = {
+      "1": "Debt-to-income ratio",
+      "2": "Employment history",
+      "3": "Credit history",
+      "4": "Collateral",
+      "5": "Insufficient cash",
+      "6": "Unverifiable information",
+      "7": "Credit application incomplete",
+      "8": "Mortgage insurance denied",
+      "9": "Other",
+  }
+
+  # Codes that must stand alone in denial_reason-1 (FIG: "leave the remaining
+  fields blank").
+  NOT_APPLICABLE = "10"
+  EXEMPT = "1111"
+
+
+  def read_rows(path=DATA_PATH):
+      """Yield (line_number, row) for each CSV row, after basic validation
+  shared by all checks.
+
+      Fails on unknown loan_type / action_taken codes and, once the file is
+  exhausted, on a row
+      count that differs from this dataset's expected count.
+      """
+      row_count = 0
+
+      with open(path, newline="", encoding="utf-8") as file:
+          # start=2: line 1 is the header
+          for line_number, row in enumerate(csv.DictReader(file), start=2):
+              if row["loan_type"] not in loan_types:
+                  raise ValueError(f"line {line_number}: unknown loan_type
+  {row['loan_type']!r}")
+              if row["action_taken"] not in action_taken_codes:
+                  raise ValueError(f"line {line_number}: unknown action_taken
+  {row['action_taken']!r}")
+
+              row_count += 1
+              yield line_number, row
+
+      if row_count != EXPECTED_ROW_COUNT:
+          raise ValueError(f"read {row_count:,} rows, expected
+  {EXPECTED_ROW_COUNT:,} for this dataset")
+
+
+  # --- Loan amount by loan type
+  -------------------------------------------------------------
+
+  AMOUNT_POPULATIONS = [
+      ("all", "All rows (action_taken 1-8, incl. purchased loans and
+  preapprovals)"),
+      ("originated", "Originated loans (action_taken 1)"),
+  ]
+
+
+  def summarize(amounts):
+      """Full-precision statistics; rounding happens only when printing."""
+      if not amounts:
+          return {"count": 0, "mean": None, "median": None}
+      return {"count": len(amounts), "mean": mean(amounts), "median":
+  median(amounts)}
+
+
+  def check_loan_amounts():
+      groups = {name: defaultdict(list) for name, _ in AMOUNT_POPULATIONS}
+      row_count = 0
+
+      for _, row in read_rows():
+          row_count += 1
+          amount = float(row["loan_amount"])
+          groups["all"][row["loan_type"]].append(amount)
+          if row["action_taken"] == "1":
+              groups["originated"][row["loan_type"]].append(amount)
+
+      grouped_count = sum(len(amounts) for amounts in groups["all"].values())
+      if grouped_count != row_count:
+          raise ValueError(f"loan_type groups hold {grouped_count:,} rows, but
+  {row_count:,} were read")
+
+      results = {
+          name: {code: summarize(groups[name][code]) for code in loan_types}
+          for name, _ in AMOUNT_POPULATIONS
+      }
+
+      print(f"Rows read: {row_count:,} (matches the expected count for this
+  dataset)")
+      print("Note: loan_amount values are the published $10,000-bin midpoints
+  (e.g. $117,834 is published")
+      print("as $115,000), so these statistics are exact for the published data
+  but approximate for the")
+      print("underlying loans. Dollars are rounded for display only.")
+
+      for code, label in loan_types.items():
+          print(f"\n{label}")
+
+          for name, population in AMOUNT_POPULATIONS:
+              stats = results[name][code]
+
+              if not stats["count"]:
+                  print(f"{population}: no records")
+                  continue
+
+              print(
+                  f"{population}: count={stats['count']:,}, "
+                  f"mean=${stats['mean']:,.0f}, "
+                  f"median=${stats['median']:,.0f}"
+              )
+
+      return results
+
+
+  # --- Denial reasons
+  -----------------------------------------------------------------------
+
+  DENIAL_POPULATIONS = [
+      ("denied", "Denied applications (action_taken 3)", {"3"}),
+      ("denied_incl_preapprovals", "Denied incl. denied preapprovals
+  (action_taken 3 and 7)", {"3", "7"}),
+  ]
+  DENIED_ACTIONS = {"3", "7"}
+
+
+  def denial_status(line_number, row):
+      """Return (status, reasons) for one row, failing on combinations the
+  filing rules forbid.
+
+      status is "reasons", "exempt" (1111), "not_applicable" (10) or "blank"
+  (all slots empty);
+      reasons is the list of real reason codes 1-9.
+      """
+      codes = [row[f"denial_reason-{i}"] for i in range(1, 5)]
+      filled = [code for code in codes if code != ""]
+
+      for code in filled:
+          if code not in reason_names and code not in (NOT_APPLICABLE, EXEMPT):
+              raise ValueError(f"line {line_number}: unknown denial reason
+  {code!r}")
+      if len(filled) != len(set(filled)):
+          raise ValueError(f"line {line_number}: denial reason repeated within
+  the row: {codes}")
+      if (NOT_APPLICABLE in filled or EXEMPT in filled) and len(filled) > 1:
+          raise ValueError(f"line {line_number}: code 10 or 1111 combined with
+  other reasons: {codes}")
+
+      reasons = [code for code in filled if code in reason_names]
+      if reasons and row["action_taken"] not in DENIED_ACTIONS:
+          raise ValueError(
+              f"line {line_number}: action_taken {row['action_taken']} is not a
+  denial "
+              f"but has denial reasons {reasons}"
+          )
+
+      if reasons:
+          return "reasons", reasons
+      if filled == [EXEMPT]:
+          return "exempt", []
+      if filled == [NOT_APPLICABLE]:
+          return "not_applicable", []
+      return "blank", []
+
+
+  def check_denial_reasons():
+      totals = Counter()
+      statuses = {name: Counter() for name, _, _ in DENIAL_POPULATIONS}
+      reason_counts = {name: Counter() for name, _, _ in DENIAL_POPULATIONS}
+
+      for line_number, row in read_rows():
+          status, reasons = denial_status(line_number, row)
+
+          for name, _, actions in DENIAL_POPULATIONS:
+              if row["action_taken"] in actions:
+                  totals[name] += 1
+                  statuses[name][status] += 1
+                  # Each application counts once per reason (repeats are
+  rejected above).
+                  reason_counts[name].update(reasons)
+
+      results = {}
+      for name, label, _ in DENIAL_POPULATIONS:
+          # All nine reasons, including zeros; highest count first, ties broken
+  by code.
+          ordered = sorted(reason_names, key=lambda code:
+  (-reason_counts[name][code], int(code)))
+          results[name] = {
+              "records": totals[name],
+              "with_reasons": statuses[name]["reasons"],
+              "exempt": statuses[name]["exempt"],
+              "not_applicable": statuses[name]["not_applicable"],
+              "blank": statuses[name]["blank"],
+              "reasons": {code: reason_counts[name][code] for code in ordered},
+          }
+
+          r = results[name]
+          print(f"\n{label}")
+          print(f"Records: {r['records']:,}")
+          print(f"  With at least one reason (codes 1-9):
+  {r['with_reasons']:,}")
+          print(f"  Exempt, no reasons reported (code 1111): {r['exempt']:,}")
+          print(f"  Not applicable (code 10): {r['not_applicable']:,}")
+          print(f"  All reason fields blank: {r['blank']:,}")
+          print("  Applications citing each reason:")
+          for code, count in r["reasons"].items():
+              print(f"    {code} {reason_names[code]}: {count:,}")
+
+      print("\nAn application can cite up to four reasons, so reason counts
+  overlap.")
+
+      return results
+
+
+  def main():
+      return {"loan_amounts": check_loan_amounts(), "denial_reasons":
+  check_denial_reasons()}
+
+
+  if __name__ == "__main__":
+      main()
+
+
+  This may or may not be related to the current task.</ide_selection>
+
+❯ I propose originations only for “average loan amount” and action 3 only for
+  “main denial reasons” with both defaults stated in answers and overridable by
+  explicit requests. challenge any issue with those choices. also - then
+  propose minimal duckDB ingestion schema for these two questions. use our
+  profiling findings and keep all rows. explain before implementing
+
+⏺ Both defaults are defensible, and I'd keep them. The bigger risk is in how
+  they get "stated in answers": if the model writes that statement, it can claim
+  a filter the SQL doesn't actually apply.
+
+  Challenging the defaults
+
+  "Average loan amount" means originated loans only (action 1)
+
+  Why it's right:
+  - It answers "how big are the loans made", rather than mixing in denied,
+    withdrawn and incomplete applications. Those skew small: the median for
+    denials is $205,000.
+  - It also avoids counting some loans twice. A loan originated and sold in 2024
+    can appear once as an origination (action 1) and again as a purchase
+    (action 6) by the buyer. That's my understanding of HMDA reporting, not
+    something checked in our file. Anything labelled "all rows" carries that
+    risk.
+
+  What still needs care:
+  1. The choice moves the answer a lot. Conventional is $601,432 across all rows
+     but $671,327 for originated loans. The stated default is essential, not a
+     nicety.
+  2. Originated loans are still a mixed group. They include subordinate liens
+     (smaller second mortgages), lines of credit, reverse mortgages,
+     business-purpose and multifamily loans. The $438M maximum sits in that mix.
+     - I would not add hidden filters: that's the "don't silently drop records"
+       rule in decisions.md.
+     - Instead, always show the median next to the mean, and note that
+       originated loans include all lien types and purposes.
+  3. Small groups. USDA RHS/FSA has 16 originated loans, so the answer should
+     say so rather than present that mean as robust.
+  4. Rounded amounts. These are the $10k midpoints, as already documented.
+
+  "Main denial reasons" means action 3 only
+
+  Why it's right:
+  - Action 7 is a denied preapproval request, not an application for a specific
+    loan. At 102 rows it's a different and very small group.
+
+  What still needs care:
+  1. The ranking depends on it. Positions 3 and 4 swap when action 7 is
+     included. With action 3 alone, the gap is 6,618 against 6,567, so the order
+     is stable. Still, the evaluation should test the override and check both
+     rankings.
+  2. The denominator is a separate decision. I'd count applications citing each
+     reason across all four slots. For percentages, divide by denied
+     applications with at least one reason (39,692), and report the 156 exempt
+     rows separately.
+     - The percentages will add up to more than 100%, and the answer must say
+       so.
+     - "Of all denials" (39,848) is a legitimate alternative, but it should be
+       chosen, not left implicit.
+  3. Don't treat slot 1 as "the main reason". The filing guide asks for "the
+     principal reason, or reasons" and doesn't rank the slots. Ranking by
+     denial_reason-1 alone would bring back the undercount we found in
+     profiling.
+
+  The real issue: who writes the caveat
+
+  "Stated in answers" must not depend on the model's text.
+  - If the model writes "originated loans only" but its SQL forgets action_taken
+    = 1, the answer is wrong and looks verified.
+  - Instead, the backend should work out the caveat from the validated SQL: read
+    the action_taken filter it actually applies and produce the statement from
+    that.
+  - If the question asks for a default-dependent metric and the SQL has no
+    action_taken filter, the validator should send the query back for a fix, or
+    label the answer "all rows, including purchased loans".
+  - This gives you overrides for free. "Average loan amount across all
+    applications" produces different SQL, so it automatically gets a different
+    caveat.
+
+  The same reasoning applies to views. I'd not create a hidden originated_loans
+  view. Keep WHERE action_taken = 1 visible in the SQL the user sees, so the
+  shown query is the whole truth and the validator can inspect the filter.
+
+  Proposed minimal DuckDB schema
+
+  The database is a file built by a script and kept out of git, e.g.
+  data/hmda.duckdb built by scripts/build_db.py. It's rebuilt from scratch each
+  run, and the app opens it read-only.
+
+  1. raw_lar. All 99 columns as text, one row per CSV row (208,881).
+  - Purpose: tracing values back to the source and supporting later questions.
+  - The model can't query it; it's excluded from the validator's allowed tables.
+
+  2. applications. One row per CSV row, all 208,881, duplicates included.
+
+  column: row_id
+  type: INTEGER, primary key
+  rule: Position of the row in the CSV. It's the only identifier available, and
+  duplicate rows get distinct ids.
+  ────────────────────────────────────────
+  column: county_code
+  type: VARCHAR
+  rule: Kept as text so 06037 keeps its leading zero. Cheap, and needed for any
+  county filter.
+  ────────────────────────────────────────
+  column: action_taken
+  type: UTINYINT, not null
+  rule: Must be 1–8.
+  ────────────────────────────────────────
+  column: loan_type
+  type: UTINYINT, not null
+  rule: Must be 1–4.
+  ────────────────────────────────────────
+  column: loan_amount
+  type: BIGINT, not null
+  rule: Read as a number (handles the 297 values like 1.0805E7), then stored as
+  whole dollars. Ingest fails unless every value modulo 10,000 is 5,000.
+  ────────────────────────────────────────
+  column: denial_reason_status
+  type: VARCHAR
+  rule: One of reasons, exempt (1111), not_applicable (10) or blank. This keeps
+  the 156 exempt rows queryable instead of invisible.
+
+  3. denial_reasons. One row per application per real reason.
+  - Columns: row_id, reason_code (UTINYINT, 1–9) and slot (UTINYINT, 1–4).
+  - The primary key (row_id, reason_code) lets the database itself reject a
+    repeated reason.
+  - Codes 10 and 1111 are never stored as reasons.
+  - Rows with a gap, like ['1','','9',''], unpivot correctly.
+
+  4. Label tables. loan_type_labels, action_taken_labels and
+  denial_reason_labels, each a code and a label, using the documented text. This
+  lets answers say "Denied" instead of 3.
+
+  Ingest checks (fail loudly, never fix silently):
+  - the row count matches;
+  - every code is in its documented set;
+  - the loan_amount midpoint rule holds;
+  - the denial-reason combination rules hold;
+  - applications and raw_lar have the same row count.
+
+  These checks are written separately from eval/reference_checks.py, on purpose.
+  Two independent implementations agreeing is the cross-check.
+
+  Left out on purpose for now: lien status, loan purpose, income, DTI and the
+  tract fields. They come with the next question types, using the
+  column-specific missing-value rules from the profile. Lien status will likely
+  be first, because it explains part of the loan-amount spread.
+
+  One thing to check before implementing: whether DuckDB's CSV reader exposes
+  the source row number reliably. If it doesn't, row_id gets assigned in a way I
+  verify against the CSV. I won't assume row order is preserved.
+
+  If this works for you, I'd also record the two defaults, the denominator
+  choice and the "caveat comes from the SQL" rule in decisions.md, but only once
+  you confirm, since that file is yours.
+
+❯ schema you said makes sense. lets use originations only for average loan
+  amount and actiion 3 only for denial reasons. for now - show denial-reason
+  counts without percentages
+
+  implement data-loading script and check both SQL results against our
+  reference script. keep filters visible in the queries. dont add the LLM, API,
+  or UI yet.
+
+  Listed 1 directory, ran 1 shell command (ctrl+o to expand)
+
+⏺ I'll set up a Python 3.11 virtual environment in the project (.venv is already
+  gitignored) and install DuckDB.
+
+  Ran 1 shell command (ctrl+o to expand)
+⏺ DuckDB 1.5.6 is installed. Before writing the loader, I'll check how its CSV
+  reader exposes source row order, since row_id depends on it.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I'll assign a row_id during loading since DuckDB's CSV reader lacks a native
+  row number, then cross-check row order against Python's csv reader—starting
+  with confirming that the reader options preserve empty strings and "NA"
+  exactly as written.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The empty-string count (201,363) and NA count (82,077) match the profile
+  exactly, and DuckDB's median averages the two middle values just like
+  statistics.median. Now the loader:
+
+⏺ Write(scripts/build_db.py)
+  ⎿  Wrote 275 lines to scripts/build_db.py
+       1 """Build data/hmda.duckdb from the raw HMDA CSV.
+       3 Usage: .venv/bin/python scripts/build_db.py [--csv PATH] [--db P
+         ATH]
+       5 The CSV is only read. Every row is kept (including identical row
+         s), and the build fails loudly
+         abase is rebuilt from scratch into
+       7 a temporary file and moved into place only after every check pas
+       8
+       9 Tables:
+         (for tracing; not for the model)
+     … +319 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The build passed all checks in 4 seconds, with the 48,865 real-reason and 965
+  exempt row counts matching the profile exactly. Now I'll run the comparison
+  script.
+
+⏺ Write(eval/compare_sql_to_reference.py)
+  ⎿  Wrote 155 lines to eval/compare_sql_to_reference.py
+       1 """Run the baseline SQL for the two starter questions and compar
+       2
+       3 Usage: .venv/bin/python eval/compare_sql_to_reference.py
+       5 The SQL runs against data/hmda.duckdb (built by scripts/build_db
+         .py) on a read-only connection.
+         he raw CSV independently.
+       7 Defaults (see docs/decisions.md): average loan amount uses origi
+       8 (action_taken = 1); denial reasons use denied applications only
+         (action_taken = 3).
+      10 import contextlib
+     … +180 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Both results match the reference. Next I'll make sure the checks can actually
+  fail: a corrupted CSV copy in the scratchpad should stop the build, and a
+  wrong expected value should be caught.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The build failure paths work correctly—each corrupted copy fails with a clear
+  message and leaves no database file behind. The last test failed only because
+  -I blocked Python from finding local modules, so I'll rerun it without that
+  flag.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Everything works. Last, I'll pin DuckDB in requirements.txt and add the setup
+  and build steps to the README.
+
+  Read 2 files (ctrl+o to expand)
+
+⏺ Write(requirements.txt)
+  ⎿  Wrote 1 line to requirements.txt
+      1 duckdb==1.5.6
+
+⏺ Update(README.md)
+  ⎿  Added 27 lines
+       1  # hmda-text-to-sql
+       2  Converts natural language questions into SQL over a subset of H
+          MDA data, checks each query against the schema before running i
+          t, and returns the result rows with a short written answer.
+       3 +                                                               
+       4 +## Setup                                                       
+       5 +                                                               
+       6 +Requires Python 3.11 or newer.                                 
+       7 +                                                               
+       8 +```bash                                                        
+       9 +python3.11 -m venv .venv                                       
+      10 +.venv/bin/pip install -r requirements.txt                      
+      11 +```                                                            
+      12 +                                                               
+      13 +Place the dataset at `data/raw/county_06037-06083.csv` (2024 HM
+         +DA, Los Angeles and Santa Barbara counties). The `data/` direct
+         +ory is not committed.                                          
+      14 +                                                               
+      15 +## Build the database                                          
+      16 +                                                               
+      17 +```bash                                                        
+      18 +.venv/bin/python scripts/build_db.py                           
+      19 +```                                                            
+      20 +                                                               
+      21 +This reads the CSV (without modifying it) and writes `data/hmda
+         +.duckdb`. It keeps all 208,881 rows and fails, leaving no datab
+         +ase behind, if the data breaks a documented HMDA rule. Rerun it
+         + whenever the CSV changes.                                     
+      22 +                                                               
+      23 +## Check the SQL against independent reference values          
+      24 +                                                               
+      25 +```bash                                                        
+      26 +.venv/bin/python eval/compare_sql_to_reference.py              
+      27 +```                                                            
+      28 +                                                               
+      29 +Runs the baseline SQL for "average loan amount by loan type" (o
+         +riginated loans only) and "main denial reasons" (denied applica
+         +tions only), and compares the results with `eval/reference_chec
+         +ks.py`, which computes the same answers from the raw CSV withou
+         +t DuckDB. It exits with status 1 if anything differs.          
+
+⏺ The loading script works, and both baseline SQL queries return exactly the
+  same results as the independent reference script. No LLM, API or UI has been
+  added. The source CSV is unchanged (checksum compared).
+
+  Results, using the defaults you chose:
+  - Average loan amount, originated loans only:
+    - Conventional: 88,315 loans, mean $671,327, median $455,000
+    - FHA: 9,128 loans, mean $621,573, median $605,000
+    - VA: 2,346 loans, mean $710,107, median $655,000
+    - USDA RHS/FSA: 16 loans, mean $241,875, median $245,000
+  - Denial reasons, denied applications only: debt-to-income 17,133, credit
+    history 7,309, collateral 6,618, credit application incomplete 6,567, then
+    the remaining five codes.
+    - These are counts only, with no percentages.
+    - Of the 39,848 denied applications, 156 report no reason because the lender
+      was exempt (code 1111). None have code 10 or all fields blank.
+
+  Counts match exactly, and so do the medians. Means match within half a cent:
+  DuckDB stores them as floating-point numbers, while the reference computes
+  them exactly.
+
+  Running it:
+  - scripts/build_db.py builds data/hmda.duckdb from the CSV in about 4 seconds.
+  - eval/compare_sql_to_reference.py runs the SQL and compares it with the
+    reference. It exits with status 1 if anything differs.
+  - Both are in the README with setup steps. I created a Python 3.11 virtual
+    environment at .venv and pinned duckdb==1.5.6 in requirements.txt.
+
+  What the loader does (scripts/build_db.py):
+  - Schema: it creates the tables we agreed: raw_lar (all columns as text),
+    applications, denial_reasons and three code-label tables. All 208,881 rows
+    are kept, duplicates included.
+  - Row ids: DuckDB's CSV reader doesn't expose the source row number, so row_id
+    is assigned during loading. The script then compares every row, value and
+    the order against Python's csv reader, and fails on any difference.
+  - Checks: before converting any types, it checks the raw text against the
+    documented rules:
+    - codes in their documented sets
+    - whole-dollar loan amounts, including the scientific-notation ones
+    - no repeated reason within a row
+    - no 10 or 1111 combined with other reasons
+    - no real reasons on rows that aren't denials
+
+    The tables also enforce these rules themselves: the $10k-midpoint check on
+    loan_amount, a primary key on (row_id, reason_code), and value ranges on the
+    codes.
+  - Failure handling: it builds into a temporary file and replaces the database
+    only after every check passes. I tested this with three corrupted copies of
+    the CSV (a repeated reason, 10 mixed with a real reason, one row missing).
+    Each failed with a clear message and left no database behind.
+
+  The comparison (eval/compare_sql_to_reference.py):
+  - The filters are visible in the SQL (WHERE a.action_taken = 1 and WHERE
+    a.action_taken = 3), and the script prints each query next to its result.
+  - It opens DuckDB read-only. A test write was rejected.
+  - I checked it catches mismatches: a wrong expected median and a reordered
+    reason ranking were both reported.
+
+  Two things to know:
+  - The comparison script imports reference_checks.py. That's fine, because the
+    reference still never imports the pipeline. But the loader and the reference
+    now apply the same denial-reason rules in two independent implementations,
+    so if both have the same misunderstanding of a rule, both will agree.
+  - docs/decisions.md still lists the two defaults and the action-7 question as
+    open. I haven't edited it, since it's your file.
+
+❯ <ide_opened_file>The user opened the file
+  /Users/azizzeynalli/hmda-text-to-sql/scripts/build_db.py in the IDE. This may
+  or may not be related to the current task.</ide_opened_file>
+
+❯ ok - so next step is integrate the LLM. but before that i want to validate
+  and run SQL safely. i think of allowing one read-only query against approved
+  tables, blocking file access, also limiting runtime and returned rows.
+  read-only mode alone seems not sufficient. what i am missing? propose a
+  simple design and tests first . do not implement yet
+
+⏺ Before proposing anything, I'll confirm which safety settings this DuckDB
+  version actually has, so the design rests on real options.
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+⏺ Your instinct is right: read-only mode alone isn't enough. I probed DuckDB
+  1.5.6 to ground the design, and the results show what the engine already
+  enforces and what's still exposed.
+
+  What the probe showed
+
+  - Read-only mode blocks writes to the database. It doesn't stop a query
+    reading arbitrary files, loading extensions, or reading metadata.
+  - With enable_external_access = false and lock_configuration = true, all of
+    these failed with permission errors: read_csv(...), SELECT * FROM
+    'file.csv', COPY ... TO, glob('*'), INSTALL/LOAD httpfs, ATTACH, and trying
+    to switch the setting back on.
+  - Still allowed under those settings: SELECT * FROM raw_lar (not an approved
+    table), PRAGMA database_list (which shows the database file path) and
+    current_setting(...).
+  - Extensions: loading and installing known extensions automatically is on by
+    default.
+  - Timeouts: con.interrupt() from a timer stopped a runaway query after 0.51
+    seconds.
+
+  What you're missing
+
+  1. "One SELECT" can still read things it shouldn't. Table functions (read_csv,
+     glob, and query('...') / query_table(...), which run SQL built from a
+     string), metadata (PRAGMA, information_schema, duckdb_settings()) and
+     raw_lar are all reachable from a single SELECT. An allowed-tables list must
+     also reject table functions and catalog objects.
+  2. The safety settings must be set when the connection opens and then locked.
+     Otherwise a query could change memory_limit or threads. Automatic extension
+     loading and installing must also be turned off.
+  3. The validator and the database can parse SQL differently. If the validator
+     reads a query one way and DuckDB another, that gap is a bypass. The fix is
+     to fail closed: reject anything the validator can't parse. Also confirm the
+     statement count and type with DuckDB's own parser, and treat the database
+     settings as the real security, with the validator as the second layer.
+  4. Approved tables are best enforced by what exists. If raw_lar isn't in the
+     database the app opens, no parsing mistake can expose it. I'd move it to a
+     separate file, e.g. data/hmda_raw.duckdb, or drop it: row_id already traces
+     each row back to its CSV line.
+  5. Expensive queries within approved tables. applications joined to itself
+     without a condition is about 4×10¹⁰ rows. A timeout plus a memory and
+     thread limit covers it.
+  6. The row limit must never truncate silently. Fetch at most limit+1 rows. If
+     the extra row arrives, return the limit with truncated = true. Fetching
+     rows this way doesn't rewrite the query, so the model's ORDER BY stays
+     intact.
+  7. Concurrency. A DuckDB connection shouldn't run two queries at once, and
+     interrupt() stops whatever that connection is running. Open one connection
+     per request: it's cheap in read-only mode, and one request's timeout can't
+     kill another's query.
+  8. Error messages. Return a category and a short message, e.g. unknown_column:
+     "loan_amt" is not a column of applications. That helps the model retry,
+     and keeps file paths and stack traces away from the UI.
+  9. Bug found in the build script: DuckDB's default temp directory for
+     hmda.duckdb is hmda.duckdb.tmp. That's the name build_db.py:229
+     (scripts/build_db.py#L229) uses for its temporary database file. If the app
+     ever writes temp data to disk, or a build runs while the app is querying,
+     they collide, and unlink() fails on a directory. Renaming the build file to
+     e.g. hmda.duckdb.building fixes it.
+
+  Proposed design
+
+  One module, e.g. backend/sql_guard.py, with three functions. The pipeline and
+  the evaluation both call it.
+
+  1. open_query_connection(db_path). This is the database's own enforcement. It
+  opens a connection with:
+  - read_only=True
+  - enable_external_access=false
+  - autoload_known_extensions=false
+  - autoinstall_known_extensions=false
+  - allow_community_extensions=false
+  - memory_limit='1GB'
+  - threads=4
+  - lock_configuration=true
+
+  All are set at connect time. The database file contains only the approved
+  tables: applications, denial_reasons and the three label tables.
+
+  2. validate_sql(sql). This returns either a validated query or a
+  ValidationError(category, message). It checks:
+  - One statement, and it's a SELECT (including WITH ... SELECT), using DuckDB's
+    own statement parser. A trailing semicolon is fine.
+  - Parses with sqlglot in DuckDB dialect. Anything that doesn't parse is
+    rejected.
+  - Only approved tables, compared after normalising case, quotes and schema
+    prefixes such as main.raw_lar. Common-table-expression names count as local,
+    so they're allowed.
+  - No table functions at all. This also covers file paths used as tables.
+  - A short denylist of metadata functions, such as current_setting. I'd avoid a
+    full allowlist of functions: the database settings already make the
+    remaining functions harmless, and an allowlist would block legitimate SQL.
+  - Every column exists in its table, with helpful errors.
+  - It keeps the parsed query, so the later caveat step can read the
+    action_taken filter from it.
+
+  3. run_query(validated, max_rows=1000, timeout_s=5). It uses a fresh
+  connection, starts a timer that calls interrupt(), fetches limit+1 rows, and
+  returns columns, rows, truncated and elapsed time. A timeout returns a clean
+  timeout error.
+
+  New dependencies: sqlglot and pytest, both pinned.
+
+  Proposed tests (pytest)
+
+  Allowed:
+  - Both baseline queries pass validation and still match the reference values.
+  - A WITH query, joins to label tables, a trailing semicolon, and comments are
+    accepted.
+
+  Rejected by the validator (each checks the error category):
+  - Multiple statements: SELECT 1; SELECT 2 and SELECT 1; DROP TABLE
+    applications.
+  - Anything that isn't a SELECT: INSERT, UPDATE, DELETE, CREATE, DROP, ALTER,
+    COPY, ATTACH, DETACH, INSTALL, LOAD, SET, RESET, PRAGMA, CALL, EXPORT,
+    IMPORT, CHECKPOINT, USE.
+  - Unapproved objects: raw_lar, "RAW_LAR", main.raw_lar, hmda.main.raw_lar,
+    information_schema.tables, duckdb_tables().
+  - Table functions: read_csv(...), read_text(...), glob(...), 'x.csv' used as a
+    table, query('...'), query_table('raw_lar'), range(10).
+  - Metadata functions: current_setting(...), plus getenv(...) if it exists.
+  - Unknown names: an unknown column or table gives a helpful message.
+  - Malformed input: an empty string, only a comment, a statement hidden after a
+    comment, and SQL sqlglot can't parse.
+
+  The database's own protection, tested without the validator: run hostile SQL
+  straight through the connection to prove the second layer holds. read_csv,
+  COPY TO, ATTACH, INSTALL/LOAD, SET memory_limit, CREATE TABLE and raw_lar must
+  all fail.
+
+  Limits:
+  - A runaway query stops within the timeout plus a small margin, and the next
+    query on a new connection works.
+  - A result over the row limit returns exactly the limit with truncated = true.
+    Exactly the limit returns truncated = false.
+  - Two simultaneous requests: one timing out doesn't affect the other.
+  - Error messages contain no file paths.
+
+  Decisions for you before I implement:
+  1. Move raw_lar into a separate file, or drop it?
+  2. Are a 5-second timeout and a 1,000-row limit acceptable? Our queries take
+     milliseconds.
+  3. Are you happy to add sqlglot and pytest?
+
+❯ lets drop raw_lar from the final app database and keep the CSV and load-time
+  verification. lets start with configurable limits of 5 seconds and 1,000
+  returned rows. if result exceeds the row limit, truncate it and return a flag
+  saying so, do not silently cut it.  add sqlglot and pytest, and fix the
+  temporary-file naming collision
+
+  implement the guard and proposed tests, but defer SQL-derived caveats. do not
+  assume every non-denylisted function is harmless - document the limits of
+  the resource controls. no need for LLM or UI yet
+
+⏺ I'll start by installing the new dependencies and checking how sqlglot
+  represents tables, functions and DuckDB-specific syntax. The guard's checks
+  depend on those details.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Found that DuckDB classifies PRAGMA, DESCRIBE, SUMMARIZE, and FROM range(3)
+  all as SELECT statements, so statement type alone won't gate things—but
+  sqlglot flags table functions and file paths as non-name/identifier tables,
+  making them easy to reject via an allowed-names check. Next I'll test how
+  sqlglot resolves columns in baseline queries like ORDER BY applications, where
+  a column shares a name with a table.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Column checks are passing for CTEs, USING joins, aliases, and SELECT *, and
+  unknown tables are safely caught by the allowed-tables check that runs first.
+  Now I'll read the current build script since it's been updated since I last
+  wrote it.
+
+  Read 1 file (ctrl+o to expand)
+
+⏺ I'll update the build script so raw_lar is a temporary table that's never
+  saved, rename the temp database file to avoid collisions, and add a final
+  check ensuring only approved tables get saved.
+
+⏺ Update(scripts/build_db.py)
+  ⎿  Added 5 lines, removed 3 lines
+       6  instead of repairing data that breaks a documented rule. The da
+          tabase is rebuilt from scratch into
+       7  a temporary file and moved into place only after every check pa
+          sses.
+       8  
+       9 -Tables:                                                        
+      10 -  raw_lar               all 99 CSV columns as text, plus row_id
+         - (for tracing; not for the model)                              
+      11 -  applications          one typed row per CSV row              
+       9 +Saved tables (the only tables the app database contains):      
+      10 +  applications          one typed row per CSV row; row_id = dat
+         +a row number in the CSV                                        
+      11    denial_reasons        one row per application per real reason
+           (codes 1-9)
+      12    *_labels              documented code labels
+      13 +                                                               
+      14 +During the build, all 99 CSV columns are loaded as text into a 
+         +temporary raw_lar table, verified                              
+      15 +against the CSV and validated. It is not saved; the CSV itself 
+         +remains the source for tracing.                                
+      16  """
+      17  import argparse
+      18  import csv
+
+⏺ Update(scripts/build_db.py)
+  ⎿  Added 3 lines
+      83  CREATE TABLE denial_reason_labels (code UTINYINT PRIMARY KEY, l
+          abel VARCHAR NOT NULL);
+      84  """
+      85  
+      86 +SAVED_TABLES = {"applications", "denial_reasons", "loan_type_la
+         +bels", "action_taken_labels",                                  
+      87 +                "denial_reason_labels"}                        
+      88  
+      89 +                                                               
+      90  def fail_if_any(con, sql, message):
+      91      """Run a query that selects offending rows; raise with a fe
+          w examples if it returns any."""
+      92      rows = con.execute(f"SELECT * FROM ({sql}) LIMIT 5").fetcha
+          ll()
+⏺ Update(scripts/build_db.py)
+  ⎿  Added 2 lines, removed 2 lines
+       97  def load_raw(con, csv_path):
+       98      # all_varchar keeps every value as written; the impossible
+            nullstr keeps empty cells as ''
+       99      # instead of NULL, so blanks stay distinguishable from 'NA
+           '. parallel=false reads the file
+      100 -    # in order; row order is still verified against Python's c
+          -sv reader below.                                              
+      100 +    # in order; row order is still verified against Python's c
+          +sv reader below. TEMP: never saved.                           
+      101      con.execute(
+      102          """
+      103 -        CREATE TABLE raw_lar AS                               
+      103 +        CREATE TEMP TABLE raw_lar AS                          
+      104          SELECT row_number() OVER () AS row_id, *
+      105          FROM read_csv(?, header = true, all_varchar = true, nu
+           llstr = '\x01', parallel = false)
+      106          """,
+
+⏺ Update(scripts/build_db.py)
+  ⎿  Added 15 lines, removed 1 line
+      230                  "denial_reason_status disagrees with the denia
+           l_reasons table")
+      231  
+      232  
+      233 +def validate_saved_tables(con):                               
+      234 +    """The saved database must contain exactly the approved ta
+          +bles (no raw_lar, no views)."""                               
+      235 +    saved = {name for (name,) in con.execute(                 
+      236 +        "SELECT table_name FROM duckdb_tables() WHERE NOT temp
+          +orary "                                                       
+      237 +        "UNION ALL SELECT view_name FROM duckdb_views() WHERE 
+          +NOT temporary AND NOT internal"                               
+      238 +    ).fetchall()}                                             
+      239 +    if saved != SAVED_TABLES:                                 
+      240 +        raise ValueError(f"saved tables {sorted(saved)} differ
+          + from {sorted(SAVED_TABLES)}")                                
+      241 +                                                              
+      242 +                                                              
+      243  def build(csv_path, db_path):
+      234 -    tmp_path = db_path.with_name(db_path.name + ".tmp")       
+      244 +    # Not "<db>.tmp": DuckDB uses that name as the default spi
+          +ll directory for <db>, so a build                             
+      245 +    # could collide with an app connection that spills to disk
+          +.                                                             
+      246 +    tmp_path = db_path.with_name(db_path.name + ".building")  
+      247 +    tmp_wal = tmp_path.with_name(tmp_path.name + ".wal")      
+      248      tmp_path.unlink(missing_ok=True)
+      249 +    tmp_wal.unlink(missing_ok=True)                           
+      250  
+      251      con = duckdb.connect(str(tmp_path))
+      252      try:
+
+⏺ Update(scripts/build_db.py)
+  ⎿  Added 3 lines
+      264              """
+      265          ).fetchone()
+      266          con.execute("DROP TABLE reason_slots")
+      267 +        con.execute("DROP TABLE raw_lar")                     
+      268 +        validate_saved_tables(con)                            
+      269          con.execute("CHECKPOINT")
+      270      except BaseException:
+      271          con.close()
+      272          tmp_path.unlink(missing_ok=True)
+      273 +        tmp_wal.unlink(missing_ok=True)                       
+      274          raise
+      275      con.close()
+      276  
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The rebuilt database now has just the five approved tables (8.4 MB) and
+  baseline queries still match the reference. Before writing the guard, I need
+  to check a few more sqlglot details—function names for the allowed list and
+  how it classifies non-SELECT statements.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ DuckDB's extract_statements actually opens a file when parsing IMPORT DATABASE
+  'x', so even the parsing step needs to run on the locked-down connection
+  rather than a default one. I'll have the guard run sqlglot first, then
+  DuckDB's statement check on the restricted connection, and now write that
+  implementation.
+
+⏺ Write(backend/sql_guard.py)
+  ⎿  Wrote 253 lines to backend/sql_guard.py
+       1 """Validate and run one generated SQL query against the HMDA Duc
+       2
+          query:
+       4
+         o file/network access, no
+         mits. The database file contains
+         and SqlGuard checks it again).
+       8 2. The validator (SqlGuard.validate): exactly one SELECT query;
+       9    by plain name; no table functions; only functions on an expli
+      10    is rejected - a function is not assumed harmless just bec
+     … +307 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The guard works on both baseline queries, and it rejects the hostile ones with
+  the right categories. Now the pytest configuration and tests:
+
+⏺ Write(pytest.ini)
+  ⎿  Wrote 5 lines to pytest.ini
+      1 [pytest]
+      2 testpaths = tests
+      3 pythonpath = backend eval scripts
+      4 filterwarnings =
+      5     error
+
+⏺ Write(tests/test_sql_guard.py)
+  ⎿  Wrote 312 lines to tests/test_sql_guard.py
+       1 """Tests for backend/sql_guard.py. Need data/hmda.duckdb (script
+         s/build_db.py) and the raw CSV."""
+       2 import contextlib
+       3 import io
+       4 import math
+       6 import time
+       7 from contextlib import closing
+       8 from pathlib import Path
+       9
+      10 import duckdb
+     … +348 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ All 99 tests passed on the first run, which is suspicious enough that I want
+  to verify the suite actually catches failures. I'll intentionally break the
+  guard a few ways, confirm each break is caught, then restore the original
+  file.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The "no timeout" mutation confirms the timeout is what stops the runaway
+  test—but it's left the mutation run hanging. I'll check what finished, stop
+  it, and restore the original guard file.
+
+  Read 1 file (ctrl+o to expand)
+
+⏺ Background command "Mutation-test the guard to confirm tests detect breakage"
+completed (exit code 0)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Five mutations were caught, but the "no timeout" mutation hung the suite
+  instead of failing it, leaving the last mutation untested. I'll fix this by
+  running the runaway queries in background threads with a deadline, so a broken
+  timeout fails the test instead of hanging the suite.
+
+⏺ Update(tests/test_sql_guard.py)
+  ⎿  Added 20 lines, removed 5 lines
+      252  RUNAWAY_SQL = "SELECT count(*) FROM applications a, applicatio
+           ns b, applications c"
+      253  
+      254  
+      255 +def run_in_background(guard, sql):                            
+      256 +    """Run a query in a daemon thread, so a broken timeout fai
+          +ls the test instead of hanging it."""                         
+      257 +    outcome = {}                                              
+      258 +                                                              
+      259 +    def target():                                             
+      260 +        try:                                                  
+      261 +            guard.validate_and_run(sql)                       
+      262 +            outcome["result"] = "finished"                    
+      263 +        except GuardError as error:                           
+      264 +            outcome["result"] = error.category                
+      265 +                                                              
+      266 +    thread = threading.Thread(target=target, daemon=True)     
+      267 +    thread.start()                                            
+      268 +    return thread, outcome                                    
+      269 +                                                              
+      270 +                                                              
+      271  def test_runaway_query_is_stopped_and_next_query_works():
+      272      timeout = 0.5
+      273      guard = SqlGuard(DB_PATH, Limits(timeout_seconds=timeout))
+      258 -    start = time.monotonic()                                  
+      259 -    with pytest.raises(GuardError) as info:                   
+      260 -        guard.validate_and_run(RUNAWAY_SQL)                   
+      261 -    assert info.value.category == "timeout"                   
+      262 -    assert time.monotonic() - start < timeout + 2.0           
+      274 +    thread, outcome = run_in_background(guard, RUNAWAY_SQL)   
+      275 +    thread.join(timeout + 2.0)                                
+      276 +    assert not thread.is_alive(), "runaway query was not stopp
+          +ed by the timeout"                                            
+      277 +    assert outcome["result"] == "timeout"                     
+      278      assert guard.validate_and_run("SELECT count(*) FROM applic
+           ations").rows == [(208_881,)]
+      279  
+      280  
+
+⏺ Update(tests/test_sql_guard.py)
+  ⎿  Added 6 lines, removed 14 lines
+      296  
+      297  
+      298  def test_timeout_in_one_request_does_not_affect_another():
+      299 -    guard = SqlGuard(DB_PATH, Limits(timeout_seconds=1.5))    
+      300 -    outcomes = {}                                             
+      301 -                                                              
+      302 -    def runaway():                                            
+      303 -        try:                                                  
+      304 -            guard.validate_and_run(RUNAWAY_SQL)               
+      305 -            outcomes["runaway"] = "finished"                  
+      306 -        except GuardError as error:                           
+      307 -            outcomes["runaway"] = error.category              
+      308 -                                                              
+      309 -    thread = threading.Thread(target=runaway)                 
+      310 -    thread.start()                                            
+      299 +    timeout = 1.5                                             
+      300 +    guard = SqlGuard(DB_PATH, Limits(timeout_seconds=timeout))
+      301 +    thread, outcome = run_in_background(guard, RUNAWAY_SQL)   
+      302      time.sleep(0.2)
+      303      quick = guard.validate_and_run("SELECT count(*) FROM denia
+           l_reasons")
+      313 -    thread.join()                                             
+      304 +    thread.join(timeout + 2.0)                                
+      305      assert quick.rows == [(48_865,)]
+      315 -    assert outcomes["runaway"] == "timeout"                   
+      306 +    assert not thread.is_alive(), "runaway query was not stopp
+          +ed by the timeout"                                            
+      307 +    assert outcome["result"] == "timeout"                     
+      308  
+      309  
+      310  @pytest.mark.parametrize("sql", [
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The broken timeout now fails two tests in 8.7 seconds instead of hanging, and
+  removing either multiple-statement check alone isn't caught since sqlglot and
+  DuckDB each independently reject multiple statements. I'll confirm that
+  removing both checks together is caught.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The checks back each other up as intended. Last, I'll write the documentation
+  of what the guard enforces and where its resource controls stop, then update
+  the requirements and README.
+
+⏺ Write(docs/sql-guard.md)
+  ⎿  Wrote 100 lines to docs/sql-guard.md
+       1 # SQL guard
+       2
+       3 `backend/sql_guard.py` validates and runs one generated SQL quer
+       4 and either one alone should stop a dangerous query. Tests: `test
+         s/test_sql_guard.py`.
+       5
+       6 ## Layer 1: the database connection
+       8 Every query runs on a new connection opened with:
+       9
+      10 | Setting | Value | Why |
+     … +144 lines (ctrl+o to expand)
+
+⏺ Write(requirements.txt)
+  ⎿  Added 2 lines
+      1  duckdb==1.5.6
+      2 +sqlglot==30.23.0                                                
+      3 +pytest==9.1.1                                                   
+
+  Read 1 file (ctrl+o to expand)
+
+⏺ Update(README.md)  ⎿  Added 3 lines, removed 1 line
+       6  - data profiling
+       7  - duckdb ingestion (preserve all source rows)
+       8  - reference calculations and SQL comparisons for average loan a
+          mount by loan type and main denial reasons
+       9 +- SQL guard: validation and safe execution of a single read-onl
+         +y query (see `docs/sql-guard.md`)                              
+      10  
+      11  Will be implemented:
+      11 -- LLM integration and generated-query validations              
+      12 +- LLM integration                                              
+      13 +- caveats derived from the validated SQL                       
+      14  - FastAPI backend
+      15  - React interface
+      16  
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The SQL guard is in place and all 99 tests pass. The final database contains
+  only the approved tables, and the baseline queries still match the reference
+  values. No LLM, API or UI has been added, and SQL-derived caveats are deferred
+  as you asked.
+
+  Database changes (scripts/build_db.py):
+  - raw_lar is now a temporary table, used only for checking during the build
+    and never saved. The CSV is still verified row by row at load time.
+  - A final check fails the build if the saved database contains anything
+    besides the five approved tables. The file shrank from 22 MB to 8.4 MB.
+  - Temp-file collision fixed: the build now writes to hmda.duckdb.building, so
+    it can't clash with DuckDB's own spill directory hmda.duckdb.tmp. Its
+    leftover log file is also cleaned up if a build fails.
+
+  The guard (backend/sql_guard.py) has two independent layers:
+  - Connection settings:
+    - read-only;
+    - no file or network access;
+    - no automatic extension loading or installing (both were on by default);
+    - no community extensions;
+    - 1 GB memory, 4 threads;
+    - configuration locked so no query can change any of it.
+
+    It refuses to start if the database contains any table besides the approved
+    five.
+  - Validator:
+    - exactly one SELECT, checked by sqlglot and by DuckDB's own parser;
+    - approved tables by plain name only;
+    - no table functions;
+    - every column must exist, with an error message that names the missing
+      column.
+
+    Functions use an allowlist, as you asked: anything not on the list is
+    rejected, even something harmless like md5.
+  - Limits: 5-second timeout and 1,000 rows, both configurable. When a result is
+    cut off, the response says truncated = true and the row limit, and the
+    query isn't rewritten, so its own ordering decides which rows come back.
+
+  Two things I found while building it:
+  - DuckDB reports PRAGMA, DESCRIBE, SUMMARIZE and SHOW as SELECT statements, so
+    its statement check alone would have let them through.
+  - DuckDB opened a file just while parsing IMPORT DATABASE. The guard therefore
+    runs DuckDB's parsing step only on the restricted connection.
+
+  Tests (tests/test_sql_guard.py):
+  - Both baseline queries match the reference through the guard, and common
+    query shapes are accepted.
+  - Rejections are covered for every category: multiple statements, 24 kinds of
+    non-SELECT statement, unapproved and qualified tables, table functions,
+    functions not on the list, unknown columns, and malformed input.
+  - Hostile SQL run directly on the connection, with the validator bypassed, is
+    blocked by the connection settings alone.
+  - A runaway query stops at the timeout, a timeout in one request doesn't
+    affect a concurrent one, truncation behaves correctly at 999, 1,000 and
+    1,001 rows, and error messages contain no file paths.
+
+  Checking the tests can fail: I broke the guard on purpose in nine ways and ran
+  the suite each time. The original file was restored after every run.
+  - Removing the config lock, enabling file access, skipping the function list,
+    skipping the table-function check, truncating silently, removing the
+    timeout, or skipping the qualified-name check: each made tests fail.
+  - Fixed along the way: with the timeout removed, the suite first hung instead
+    of failing. Runaway queries now run in background threads with a deadline,
+    so a broken timeout fails two tests in about 9 seconds.
+  - The two multiple-statement checks (sqlglot and DuckDB) each catch the same
+    cases, so removing just one isn't detected. Removing both is caught.
+
+  Documentation: docs/sql-guard.md covers both layers and the limits of the
+  resource controls:
+  - the timeout can overrun slightly;
+  - memory and threads are shared across concurrent queries;
+  - there's no spilling to disk, so oversized queries fail rather than slow
+    down;
+  - the row limit caps rows returned, not rows computed;
+  - allowed operations can still be expensive;
+  - the two parsers could disagree;
+  - there's no concurrency limit yet.
+
+  requirements.txt now pins sqlglot==30.23.0 and pytest==9.1.1, and the README
+  has a test section and an updated status list.
+
+  One practical constraint: within one Python process, opening hmda.duckdb with
+  different connection settings fails. The comparison script opens it without
+  the guard's settings, so the two can't open the database in the same process.
+  They currently run in separate processes, so this only matters if they're ever
+  combined.
+
+❯ <ide_selection>The user selected the lines 1 to 320 from
+  /Users/azizzeynalli/hmda-text-to-sql/tests/test_sql_guard.py:
+  """Tests for backend/sql_guard.py. Need data/hmda.duckdb
+  (scripts/build_db.py) and the raw CSV."""
+  import contextlib
+  import io
+  import math
+  import threading
+  import time
+  from contextlib import closing
+  from pathlib import Path
+
+  import duckdb
+  import pytest
+
+  import build_db
+  import compare_sql_to_reference as baseline
+  import reference_checks
+  from sql_guard import GuardError, Limits, SqlGuard, ValidatedQuery
+
+  ROOT = Path(__file__).resolve().parent.parent
+  DB_PATH = ROOT / "data" / "hmda.duckdb"
+  CSV_PATH = ROOT / "data" / "raw" / "county_06037-06083.csv"
+
+  pytestmark = pytest.mark.skipif(not DB_PATH.exists(), reason="run
+  scripts/build_db.py first")
+
+
+  @pytest.fixture(scope="module")
+  def guard():
+      return SqlGuard(DB_PATH)
+
+
+  def rejected(guard, sql):
+      with pytest.raises(GuardError) as info:
+          guard.validate(sql)
+      return info.value
+
+
+  # --- Allowed queries
+  -----------------------------------------------------------------------
+
+  @pytest.fixture(scope="module")
+  def reference():
+      with contextlib.redirect_stdout(io.StringIO()):
+          return {
+              "amounts": reference_checks.check_loan_amounts()["originated"],
+              "denials": reference_checks.check_denial_reasons()["denied"],
+          }
+
+
+  def test_average_loan_amount_baseline_matches_reference(guard, reference):
+      result = guard.validate_and_run(baseline.AVERAGE_LOAN_AMOUNT_SQL)
+      assert not result.truncated
+      actual = {str(code): (count, mean, median) for code, _, count, mean,
+  median in result.rows}
+      for code, stats in reference["amounts"].items():
+          count, mean, median = actual[code]
+          assert count == stats["count"]
+          assert math.isclose(mean, stats["mean"], rel_tol=0,
+  abs_tol=baseline.MEAN_TOLERANCE_DOLLARS)
+          assert median == stats["median"]
+
+
+  def test_denial_reasons_baseline_matches_reference(guard, reference):
+      result = guard.validate_and_run(baseline.DENIAL_REASONS_SQL)
+      expected = [(code, count) for code, count in
+  reference["denials"]["reasons"].items() if count]
+      assert [(str(code), count) for code, _, count in result.rows] == expected
+
+
+  @pytest.mark.parametrize("sql", [
+      "WITH o AS (SELECT loan_type, loan_amount FROM applications WHERE
+  action_taken = 1) "
+      "SELECT loan_type, median(loan_amount) FROM o GROUP BY loan_type",
+      "SELECT l.label, count(*) FROM applications a JOIN action_taken_labels l
+  ON l.code = a.action_
+  ──── (196 lines hidden) ─────────────────────────────────────────────────────
+        except GuardError as error:
+              outcome["result"] = error.category
+
+      thread = threading.Thread(target=target, daemon=True)
+      thread.start()
+      return thread, outcome
+
+
+  def test_runaway_query_is_stopped_and_next_query_works():
+      timeout = 0.5
+      guard = SqlGuard(DB_PATH, Limits(timeout_seconds=timeout))
+      thread, outcome = run_in_background(guard, RUNAWAY_SQL)
+      thread.join(timeout + 2.0)
+      assert not thread.is_alive(), "runaway query was not stopped by the
+  timeout"
+      assert outcome["result"] == "timeout"
+      assert guard.validate_and_run("SELECT count(*) FROM applications").rows
+  == [(208_881,)]
+
+
+  @pytest.mark.parametrize("returned, truncated", [(999, False), (1000, False),
+  (1001, True), (208_881, True)])
+  def test_row_limit_truncates_with_flag(returned, truncated):
+      guard = SqlGuard(DB_PATH, Limits(max_rows=1000))
+      result = guard.validate_and_run(f"SELECT row_id FROM applications WHERE
+  row_id <= {returned} ORDER BY row_id")
+      assert result.truncated is truncated
+      assert result.row_limit == 1000
+      assert len(result.rows) == min(returned, 1000)
+      # Truncation keeps the query's own ordering (no rewrite of the SQL).
+      assert result.rows[0] == (1,)
+      assert result.rows[-1] == (min(returned, 1000),)
+
+
+  def test_limits_are_configurable():
+      result = SqlGuard(DB_PATH, Limits(max_rows=5)).validate_and_run("SELECT
+  row_id FROM applications")
+      assert len(result.rows) == 5 and result.truncated and result.row_limit ==
+  5
+
+
+  def test_timeout_in_one_request_does_not_affect_another():
+      timeout = 1.5
+      guard = SqlGuard(DB_PATH, Limits(timeout_seconds=timeout))
+      thread, outcome = run_in_background(guard, RUNAWAY_SQL)
+      time.sleep(0.2)
+      quick = guard.validate_and_run("SELECT count(*) FROM denial_reasons")
+      thread.join(timeout + 2.0)
+      assert quick.rows == [(48_865,)]
+      assert not thread.is_alive(), "runaway query was not stopped by the
+  timeout"
+      assert outcome["result"] == "timeout"
+
+
+  @pytest.mark.parametrize("sql", [
+      "SELECT CAST(county_code AS INTEGER) * 0 + CAST('abc' AS INTEGER) FROM
+  applications",
+      "SELECT county_code::DATE FROM applications",
+  ])
+  def test_execution_errors_do_not_leak_paths(guard, sql):
+      with pytest.raises(GuardError) as info:
+          guard.validate_and_run(sql)
+      assert info.value.category == "execution_error"
+      assert str(ROOT) not in info.value.message
+      assert "/Users" not in info.value.message
+
+
+  This may or may not be related to the current task.</ide_selection>
+
+❯ make CTE table validation scope-aware rather than using a global set of CTE
+  names. add tests for nested CTEs and names used outside their scope
+
+  also regarding documentation - soften it. the two layers provide
+  complementary protections, not independent guarantees against every dangerous
+  query. describe memory and thread settings as resource controls rather than
+  hard process limits. avoid unrelated refactoring and new features
+
+⏺ I'll start by reading the current guard and docs, since both may have changed
+  since I last saw them.
+
+  Read 2 files (ctrl+o to expand)
+
+⏺ Before touching the CTE logic, I'll verify three things: the arg name sqlglot
+  uses for WITH in this version, how it handles nested and recursive CTEs, and
+  whether the "no spilling to disk" claim in the docs is actually accurate,
+  since I hadn't confirmed that yet.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Both sorts finished, so my documented claim that DuckDB "cannot spill to disk"
+  with external access disabled is probably wrong. I'll check whether it
+  actually spilled.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Confirmed DuckDB does spill to disk even with external access off—with a 50 MB
+  memory limit it wrote 357 MB of temp files, capped by default at ~90% of free
+  disk, so I'll correct my earlier doc line as part of the softening. Moving on
+  to the scope-aware CTE check.
+
+⏺ Update(backend/sql_guard.py)
+  ⎿  Added 28 lines
+      125      return node.name.upper() if isinstance(node, exp.Anonymous
+           ) else node.sql_name()
+      126  
+      127  
+      128 +def _visible_cte_names(table):                                
+      129 +    """CTE names that a table reference at this point in the q
+          +uery can refer to.                                            
+      130 +                                                              
+      131 +    Walking up from the reference: a query's WITH list is visi
+          +ble inside that query's body; inside                          
+      132 +    one CTE's definition, only the CTEs defined before it are 
+          +visible (and itself, if RECURSIVE).                           
+      133 +    CTEs defined in other subqueries, or later in the same WIT
+          +H list, are not visible.                                      
+      134 +    """                                                       
+      135 +    visible = set()                                           
+      136 +    child, parent = table, table.parent                       
+      137 +    while parent is not None:                                 
+      138 +        if isinstance(parent, exp.With):                      
+      139 +            # child is the CTE whose definition contains the r
+          +eference.                                                     
+      140 +            ctes = parent.expressions                         
+      141 +            position = next(i for i, cte in enumerate(ctes) if
+          + cte is child)                                                
+      142 +            visible.update(cte.alias_or_name.lower() for cte i
+          +n ctes[:position])                                            
+      143 +            if parent.args.get("recursive"):                  
+      144 +                visible.add(child.alias_or_name.lower())      
+      145 +            # Skip the query that owns this WITH list; its CTE
+          +s were handled above.                                         
+      146 +            child = parent.parent                             
+      147 +            parent = child.parent                             
+      148 +            continue                                          
+      149 +        with_ = parent.args.get("with_")                      
+      150 +        if with_ is not None and child is not with_:          
+      151 +            visible.update(cte.alias_or_name.lower() for cte i
+          +n with_.expressions)                                          
+      152 +        child, parent = parent, parent.parent                 
+      153 +    return visible                                            
+      154 +                                                              
+      155 +                                                              
+      156  class SqlGuard:
+      157      def __init__(self, db_path, limits=Limits()):
+      158          self.db_path = Path(db_path)
+
+⏺ Update(backend/sql_guard.py)
+  ⎿  Added 1 line, removed 2 lines
+      206          if duck_statements[0].type != duckdb.StatementType.SEL
+           ECT:
+      207              raise GuardError("not_select", "only a single SELE
+           CT query is allowed")
+      208  
+      209 -        cte_names = {cte.alias_or_name.lower() for cte in tree
+          -.find_all(exp.CTE)}                                           
+      209          tables = set()
+      210          for table in tree.find_all(exp.Table):
+      211              if not isinstance(table.this, exp.Identifier):
+     ...
+      213              if table.args.get("db") or table.args.get("catalog
+           "):
+      214                  raise GuardError("qualified_name", f"refer to 
+           tables by plain name only: {table.sql('duckdb')}")
+      215              name = table.name.lower()
+      217 -            if name in cte_names:                             
+      216 +            if name in _visible_cte_names(table):             
+      217                  continue
+      218              if name not in APPROVED_TABLES:
+      219                  raise GuardError(
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Every case behaves correctly. Now the tests: scoped uses that must be
+  accepted, and out-of-scope names that must be rejected.
+
+⏺ Update(tests/test_sql_guard.py)
+  ⎿  Added 38 lines
+      140  
+      141  
+      142  @pytest.mark.parametrize("sql", [
+      143 +    # WITH nested inside a CTE's definition                   
+      144 +    "WITH b AS (WITH c AS (SELECT loan_type FROM applications)
+          + SELECT * FROM c) SELECT * FROM b",                           
+      145 +    # a later CTE may use an earlier one                      
+      146 +    "WITH a AS (SELECT loan_type FROM applications), b AS (SEL
+          +ECT * FROM a) SELECT * FROM b",                               
+      147 +    # WITH inside a FROM subquery, used within that subquery  
+      148 +    "SELECT * FROM (WITH x AS (SELECT code FROM loan_type_labe
+          +ls) SELECT * FROM x) AS s",                                   
+      149 +    # an outer CTE is visible inside subqueries               
+      150 +    "WITH x AS (SELECT code FROM loan_type_labels) SELECT * FR
+          +OM (SELECT * FROM x) AS s",                                   
+      151 +    "WITH x AS (SELECT code FROM loan_type_labels) "          
+      152 +    "SELECT count(*) FROM applications WHERE loan_type IN (SEL
+          +ECT code FROM x)",                                            
+      153 +    # a CTE on a set operation is visible in both branches    
+      154 +    "WITH x AS (SELECT code FROM loan_type_labels) SELECT code
+          + FROM x UNION SELECT code FROM x",                            
+      155 +    # a recursive CTE may refer to itself                     
+      156 +    "WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n + 1 F
+          +ROM t WHERE n < 5) SELECT * FROM t",                          
+      157 +])                                                            
+      158 +def test_accepts_ctes_used_within_scope(guard, sql):          
+      159 +    guard.validate_and_run(sql)                               
+      160 +                                                              
+      161 +                                                              
+      162 +@pytest.mark.parametrize("sql", [                             
+      163 +    # a CTE defined in a FROM subquery is not visible in the o
+          +uter query                                                    
+      164 +    "SELECT * FROM (WITH raw_lar AS (SELECT 1 AS a) SELECT * F
+          +ROM raw_lar) AS s, raw_lar",                                  
+      165 +    # ... nor in a sibling subquery                           
+      166 +    "SELECT * FROM (WITH raw_lar AS (SELECT 1 AS a) SELECT * F
+          +ROM raw_lar) AS s1, (SELECT * FROM raw_lar) AS s2",           
+      167 +    # ... nor when it is defined in a WHERE subquery          
+      168 +    "SELECT * FROM raw_lar WHERE 1 IN (WITH raw_lar AS (SELECT
+          + 1 AS a) SELECT a FROM raw_lar)",                             
+      169 +    # a CTE nested inside another CTE's definition is not visi
+          +ble to the outer query                                        
+      170 +    "WITH b AS (WITH raw_lar AS (SELECT 1 AS a) SELECT * FROM 
+          +raw_lar) SELECT * FROM b, raw_lar",                           
+      171 +    # an earlier CTE cannot use a later one                   
+      172 +    "WITH a AS (SELECT * FROM raw_lar), raw_lar AS (SELECT 1 A
+          +S x) SELECT * FROM a",                                        
+      173 +    # a non-recursive CTE cannot refer to itself              
+      174 +    "WITH raw_lar AS (SELECT * FROM raw_lar) SELECT * FROM raw
+          +_lar",                                                        
+      175 +])                                                            
+      176 +def test_rejects_cte_names_used_outside_their_scope(guard, sql
+          +):                                                            
+      177 +    assert rejected(guard, sql).category == "table_not_allowed
+          +"                                                             
+      178 +                                                              
+      179 +                                                              
+      180 +@pytest.mark.parametrize("sql", [                             
+      181      "SELECT * FROM read_csv('data/raw/county_06037-06083.csv')
+           ",
+      182      "SELECT * FROM read_parquet('x.parquet')",
+      183      "SELECT * FROM read_text('/etc/passwd')",
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The six out-of-scope tests all fail against the old global-name logic, so they
+  test the change. Now the documentation, starting with the module docstring:
+
+⏺ Update(backend/sql_guard.py)
+  ⎿  Added 20 lines, removed 14 lines
+       1  """Validate and run one generated SQL query against the HMDA Du
+          ckDB database.
+       2  
+       3 -Two independent layers; either one alone should stop a dangerou
+         -s query:                                                       
+       3 +Two complementary layers. Each covers gaps in the other, and to
+         +gether they reduce the risk from                               
+       4 +generated SQL, but neither is a guarantee against every dangero
+         +us query:                                                      
+       5  
+       6  1. The database connection (open_query_connection): read-only, 
+          no file/network access, no
+       6 -   extension loading, locked configuration, memory and thread l
+         -imits. The database file contains                              
+       7 -   only the approved tables (scripts/build_db.py verifies this,
+         - and SqlGuard checks it again).                                
+       7 +   extension loading, locked configuration, and memory and thre
+         +ad settings as resource controls.                              
+       8 +   The database file contains only the approved tables (scripts
+         +/build_db.py verifies this, and                                
+       9 +   SqlGuard checks it again).                                  
+      10  2. The validator (SqlGuard.validate): exactly one SELECT query;
+           only approved tables, referenced
+       9 -   by plain name; no table functions; only functions on an expl
+         -icit allowlist (anything not listed                            
+      10 -   is rejected - a function is not assumed harmless just becaus
+         -e it is not known to be dangerous);                            
+      11 -   every column must exist. Anything the validator cannot parse
+         - is rejected.                                                  
+      11 +   by plain name (a CTE name counts only where it is in scope);
+         + no table functions; only functions                            
+      12 +   on an explicit allowlist (anything not listed is rejected - 
+         +a function is not assumed harmless                             
+      13 +   just because it is not known to be dangerous); every column 
+         +must exist. Anything the validator                             
+      14 +   cannot parse is rejected.                                   
+      15  
+      16  Limits of the resource controls (see docs/sql-guard.md for deta
+          il):
+      17  - The timeout interrupts DuckDB cooperatively; it is enforced a
+          t DuckDB's interrupt checkpoints,
+      18    so a query can run slightly past it, and it does not cover Py
+          thon-side work after fetching.
+      16 -- memory_limit and threads apply to the DuckDB database instanc
+         -e, which DuckDB shares between                                 
+      17 -  connections to the same file in one process, so concurrent qu
+         -eries share them.                                              
+      18 -- With external access disabled, DuckDB cannot spill to disk; q
+         -ueries that exceed memory_limit                                
+      19 -  fail with an error instead of running slower.                
+      19 +- memory_limit and threads are DuckDB resource controls, not ha
+         +rd process limits. They apply to                               
+      20 +  the DuckDB database instance, which DuckDB shares between con
+         +nections to the same file in one                               
+      21 +  process, so concurrent queries share them, and not every allo
+         +cation is tracked.                                             
+      22 +- A query that exceeds memory_limit can spill to a temporary di
+         +rectory next to the database                                   
+      23 +  (<db>.tmp), even with external access disabled. Temporary dis
+         +k use is not capped by these                                   
+      24 +  settings.                                                    
+      25  - The row limit caps rows *returned*, not rows computed: a quer
+          y still computes its full result
+      21 -  (bounded only by the timeout and memory limit) before rows ar
+         -e fetched. Columns and cell sizes                              
+      22 -  are not capped.                                              
+      23 -- Allowed functions and joins can still be expensive; only the 
+         -timeout and memory limit bound that.                           
+      26 +  (bounded only by the timeout and the resource controls) befor
+         +e rows are fetched. Columns and                                
+      27 +  cell sizes are not capped.                                   
+      28 +- Allowed functions, joins and recursive CTEs can still be expe
+         +nsive; only the timeout and the                                
+      29 +  resource controls bound that.                                
+      30  - The validator checks the query with sqlglot, but DuckDB execu
+          tes the original text. If the two
+      25 -  parsers ever disagree, the connection settings in layer 1 are
+         - the backstop.                                                 
+      31 +  parsers ever disagree, layer 1 still applies, but it does not
+         + block everything the validator does.                          
+      32  - There is no limit on how many queries run at once; the API la
+          yer must add that.
+      33  """
+      34  import re
+
+⏺ Update(docs/sql-guard.md)
+  ⎿  Added 3 lines, removed 2 lines
+      1  # SQL guard
+      2  
+      3 -`backend/sql_guard.py` validates and runs one generated SQL quer
+        -y. It has two independent layers,                               
+      4 -and either one alone should stop a dangerous query. Tests: `test
+        -s/test_sql_guard.py`.                                           
+      3 +`backend/sql_guard.py` validates and runs one generated SQL quer
+        +y. It has two complementary layers:                             
+      4 +each covers gaps in the other, and together they reduce the risk
+        + from generated SQL. Neither is a                               
+      5 +guarantee against every dangerous query. Tests: `tests/test_sql_
+        +guard.py`.                                                      
+      6  
+      7  ## Layer 1: the database connection
+      8  
+
+⏺ Update(docs/sql-guard.md)
+  ⎿  Added 2 lines, removed 2 lines
+      14  | `enable_external_access` | false | No file or network access:
+           blocks `read_csv`, `'file.csv'` as a table, `COPY`, `ATTACH`, 
+          `glob`, `INSTALL`, and file reads during parsing |
+      15  | `autoload_known_extensions`, `autoinstall_known_extensions` |
+           false | No extensions loaded or downloaded on demand (both def
+          ault to true) |
+      16  | `allow_community_extensions` | false | No third-party extensi
+          ons |
+      17 -| `memory_limit` | 1GB | Bounds memory use |                   
+      18 -| `threads` | 4 | Bounds CPU use |                             
+      17 +| `memory_limit` | 1GB | Resource control for DuckDB's memory u
+         +se (not a hard process limit) |                                
+      18 +| `threads` | 4 | Resource control for DuckDB's worker threads 
+         +(not a hard CPU limit) |                                       
+      19  | `lock_configuration` | true | No query can change any of the 
+          above |
+      20  
+      21  The database file contains only the approved tables: `applicati
+          ons`, `denial_reasons`,
+
+⏺ Update(docs/sql-guard.md)
+  ⎿  Added 4 lines, removed 2 lines
+      23  after building, and `SqlGuard` refuses to start if the file con
+          tains anything else.
+      24  
+      25  Read-only mode alone is not enough: it does not stop file reads
+          , extension loading or metadata
+      26 -queries. The tests run hostile SQL directly on this connection,
+         - bypassing the validator, to prove                             
+      27 -this layer holds on its own.                                   
+      26 +queries. The tests run hostile SQL directly on this connection,
+         + bypassing the validator, to check                             
+      27 +that it blocks those statements without the validator's help. I
+         +t does not block everything the                                
+      28 +validator does: for example, it still allows metadata queries s
+         +uch as `PRAGMA database_list` and                              
+      29 +functions such as `current_setting`.                           
+      30  
+      31  ## Layer 2: the validator
+      32  
+
+⏺ Update(docs/sql-guard.md)
+  ⎿  Added 4 lines, removed 1 line
+      42     `IMPORT DATABASE`). DuckDB reports `PRAGMA`, `DESCRIBE`, `SU
+          MMARIZE` and `SHOW` as SELECT, so
+      43     this check backs up step 3 but cannot replace it.
+      44  5. **Only approved tables, by plain name** (`table_not_allowed`
+          , `qualified_name`). Names are
+      45 -   compared case-insensitively, as DuckDB does. A CTE name coun
+         -ts as local.                                                   
+      45 +   compared case-insensitively, as DuckDB does. A CTE name is a
+         +ccepted only where it is in scope:                             
+      46 +   in the body of the query that defines it (including that que
+         +ry's subqueries), and in later CTEs                            
+      47 +   of the same `WITH` list (or its own definition, if `RECURSIV
+         +E`). The same name used anywhere                               
+      48 +   else must be an approved table.                             
+      49  6. **No table functions** (`table_function`): `read_csv`, `quer
+          y()`, `range()`, `duckdb_tables()`,
+      50     `LATERAL` and similar.
+      51  7. **Only allowlisted functions** (`function_not_allowed`). The
+           list in `ALLOWED_FUNCTIONS` covers
+
+⏺ Update(docs/sql-guard.md)
+  ⎿  Added 16 lines, removed 12 lines
+       81  - **The timeout is cooperative.** DuckDB stops at its next int
+           errupt check, so a query can run
+       82    slightly past the limit (about 0.5 s observed for a 0.5 s ti
+           meout). The timeout does not cover
+       83    Python-side work after the rows are fetched.
+       84 -- **Memory and thread limits are shared.** DuckDB shares one d
+          -atabase instance between                                      
+       85 -  connections to the same file in one process, so concurrent q
+          -ueries share the 1 GB and 4 threads.                          
+       86 -  Opening the same file elsewhere in the process with differen
+          -t settings fails.                                             
+       87 -- **No spilling to disk.** With external access disabled, Duck
+          -DB cannot write temporary files, so                           
+       88 -  a query that exceeds `memory_limit` fails with an error inst
+          -ead of running more slowly. The                               
+       89 -  memory limit also does not track every allocation exactly.  
+       84 +- **Memory and thread settings are resource controls, not hard
+          + limits.** They guide DuckDB's own                            
+       85 +  memory and worker-thread use; they do not cap the Python pro
+          +cess, and the memory limit does not                           
+       86 +  track every allocation. DuckDB shares one database instance 
+          +between connections to the same file                          
+       87 +  in one process, so concurrent queries share the 1 GB and 4 t
+          +hreads. Opening the same file                                 
+       88 +  elsewhere in the process with different settings fails.     
+       89 +- **Queries can spill to disk.** A query that exceeds `memory_
+          +limit` can write temporary files to                           
+       90 +  a directory next to the database (`data/hmda.duckdb.tmp`), e
+          +ven with external access disabled.                            
+       91 +  In a test with a 50 MB limit, one sort wrote about 350 MB of
+          + temporary files. Temporary disk use                          
+       92 +  is not capped by these settings (DuckDB's default allows up 
+          +to 90% of free disk space).                                   
+       93  - **The row limit caps rows returned, not rows computed.** A q
+           uery still computes its full result,
+       91 -  bounded only by the timeout and memory limit, before rows ar
+          -e fetched. The number of columns and                          
+       92 -  the size of each value are not capped.                      
+       93 -- **Allowed operations can still be expensive.** A join withou
+          -t a condition, or a median over a                             
+       94 -  large group, passes validation; only the timeout and memory 
+          -limit bound it.                                               
+       94 +  bounded only by the timeout and the resource controls, befor
+          +e rows are fetched. The number of                             
+       95 +  columns and the size of each value are not capped.          
+       96 +- **Allowed operations can still be expensive.** A join withou
+          +t a condition, a median over a large                          
+       97 +  group, or a recursive CTE without a stopping condition passe
+          +s validation; only the timeout and                            
+       98 +  the resource controls bound it.                             
+       99  - **Two parsers.** sqlglot validates the query, but DuckDB exe
+           cutes the original text. If the two
+       96 -  ever interpret a query differently, layer 1 is the backstop.
+          - Anything sqlglot cannot parse is                             
+       97 -  rejected.                                                   
+      100 +  ever interpret a query differently, layer 1 still applies, b
+          +ut it does not block everything the                           
+      101 +  validator does. Anything sqlglot cannot parse is rejected.  
+      102  - **No concurrency limit.** Nothing caps how many queries run 
+           at once; the API layer must add
+      103    that, along with request rate limits.
+      104  - **Not a security boundary against local access.** The guard 
+           constrains generated SQL. It does
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ CTE names are now checked by scope, and the documentation is softened. All 112
+  tests pass.
+
+  CTE scope check (backend/sql_guard.py): a new helper, _visible_cte_names(),
+  works out which CTE names are in scope at each table reference, following
+  SQL's rules:
+  - a query's WITH list is visible in its body, including subqueries;
+  - inside a CTE's own definition, only earlier CTEs in the same list are
+    visible, plus itself if RECURSIVE;
+  - CTEs defined in other subqueries, or later in the list, aren't visible.
+
+  A name that isn't a visible CTE must be an approved table. The table check now
+  uses this helper instead of collecting every CTE name in the query. Nothing
+  else changed.
+
+  New tests (tests/test_sql_guard.py):
+  - Accepted: a WITH nested inside a CTE's definition, a later CTE using an
+    earlier one, a WITH inside a FROM subquery, an outer CTE used inside FROM
+    and WHERE subqueries, a CTE on a UNION, and a recursive CTE.
+  - Rejected as table_not_allowed: a CTE name used outside its scope. The cases
+    are a CTE from a FROM subquery used in the outer query or in a sibling
+    subquery, one defined in a WHERE subquery, one nested inside another CTE's
+    definition, an earlier CTE using a later one, and a non-recursive CTE
+    referring to itself.
+  - Confirmed they test the change: with the old global-name logic swapped back
+    in, all six rejection tests fail.
+
+  The old check was a real validator gap, not just a style issue. For example,
+  SELECT * FROM (WITH raw_lar AS (...) SELECT ...) s, raw_lar passed the
+  validator. It only failed at execution because the database no longer contains
+  raw_lar.
+
+  Documentation (module docstring and docs/sql-guard.md):
+  - The two layers are now described as complementary protections, not
+    independent guarantees.
+  - The connection section notes that it doesn't block everything the validator
+    does: PRAGMA database_list and current_setting still work there.
+  - Memory and threads are described as resource controls for DuckDB, not hard
+    limits on the process or CPU.
+  - The CTE scope rule is documented, and recursive CTEs are added to the list
+    of allowed but potentially expensive operations.
+
+  Correction: while softening the docs I checked my earlier claim that DuckDB
+  "cannot spill to disk" with external access disabled. It was wrong. With a 50
+  MB memory limit, one sort wrote about 350 MB of temporary files to
+  <database>.tmp. Temporary disk use isn't capped by our settings: DuckDB's
+  default allows up to 90% of free disk. The docs now say this.
+
+  Capping that disk use (DuckDB's max_temp_directory_size) would be a small
+  follow-up if you want it. I left it out because you asked for no new features.
+
+❯ <ide_selection>The user selected the lines 1 to 111 from
+  /Users/azizzeynalli/hmda-text-to-sql/docs/sql-guard.md:
+  # SQL guard
+
+  `backend/sql_guard.py` validates and runs one generated SQL query. It has two
+  complementary layers:
+  each covers gaps in the other, and together they reduce the risk from
+  generated SQL. Neither is a
+  guarantee against every dangerous query. Tests: `tests/test_sql_guard.py`.
+
+  ## Layer 1: the database connection
+
+  Every query runs on a new connection opened with:
+
+  | Setting | Value | Why |
+  |---|---|---|
+  | `read_only` | true | No writes to the database |
+  | `enable_external_access` | false | No file or network access: blocks
+  `read_csv`, `'file.csv'` as a table, `COPY`, `ATTACH`, `glob`, `INSTALL`, and
+  file reads during parsing |
+  | `autoload_known_extensions`, `autoinstall_known_extensions` | false | No
+  extensions loaded or downloaded on demand (both default to true) |
+  | `allow_community_extensions` | false | No third-party extensions |
+  | `memory_limit` | 1GB | Resource control for DuckDB's memory use (not a hard
+  process limit) |
+  | `threads` | 4 | Resource control for DuckDB's worker threads (not a hard
+  CPU limit) |
+  | `lock_configuration` | true | No query can change any of the above |
+
+  The database file contains only the approved tables: `applications`,
+  `denial_reasons`,
+  `loan_type_labels`, `action_taken_labels` and `denial_reason_labels`. The
+  build script verifies this
+  after building, and `SqlGuard` refuses to start if the file contains anything
+  else.
+
+  Read-only mode alone is not enough: it does not stop file reads, extension
+  loading or metadata
+  queries. The tests run hostile SQL directly on this connection, bypassing the
+  validator, to check
+  that it blocks those statements without the validator's help. It does not
+  block everything the
+  validator does: for example, it still allows metadata queries such as `PRAGMA
+  database_list` and
+  functions such as `current_setting`.
+
+  ## Layer 2: the validator
+
+  `SqlGuard.validate(sql)` accepts a query only if all of the following hold.
+  Each failure has a
+  stable category for the model to retry against.
+
+  1. **Not empty** (`empty`).
+  2. **Parses with sqlglot** (DuckDB dialect); anything it cannot parse is
+  rejected (`parse_error`).
+  3. **Exactly one statement** (`multiple_statements`), and it is a query:
+  SELECT, WITH ... SELECT
+     or a set operation (`not_select`).
+  4. **DuckDB's own parser agrees**: one statement of type SELECT. This runs on
+  the restricted
+     connection, because DuckDB reads files while parsing some statements (for
+  example
+     `IMPORT DATABASE`). DuckDB reports `PRAGMA`, `DESCRIBE`, `SUMMARIZE` and
+  `SHOW` as SELECT, so
+     this check backs up step 3 but cannot replace it.
+  5. **Only approved tables, by plain name** (`table_not_allowed`,
+  `qualified_name`). Names are
+     compared case-insensitively, as DuckDB does. A CTE name is accepted only
+  where it is in scope:
+     in the body of the query that defines it (including that query's
+  subqueries), and in later CTEs
+     of the same `WITH` list (or its own definition, if `RECURSIVE`). The same
+  name used anywhere
+     else must be an approved table.
+  6. **No table functions** (`table_function`): `read_csv`, `query()`,
+  `range()`, `duckdb_tables()`,
+     `LATERAL` and similar.
+  7. **Only allowlisted functions** (`function_not_allowed`). The list in
+  `ALLOWED_FUNCTIONS` covers
+     aggregates, window functions, conditionals, casts, rounding and a few text
+  functions. Anything
+     else is rejected, even if it is harmless (for example `md5`): a function
+  is not assumed safe
+     just because it is not known to be dangerous. Extend the list
+  deliberately.
+  8. **Every column exists** (`unknown_column`), checked with sqlglot's
+  qualifier against the live
+     schema. The message names the missing column, so the model can correct it.
+
+  The validated query keeps the original SQL text (what runs and what the user
+  sees) and the
+  qualified parse tree (for later checks, such as deriving caveats from the
+  SQL's filters).
+
+  ## Running a query
+
+  `SqlGuard.run(validated)` accepts only a `ValidatedQuery`. It opens a fresh
+  connection, starts a
+  timer that interrupts the query after `timeout_seconds` (default 5), fetches
+  at most
+  `max_rows + 1` rows (default 1,000), and returns columns, rows, `truncated`
+  and elapsed time.
+
+  - If the query produced more than `max_rows` rows, the first `max_rows` are
+  returned and
+    `truncated` is true. Results are never cut silently.
+  - The SQL is not rewritten to add a limit, so the query's own `ORDER BY`
+  decides which rows are
+    returned.
+  - Errors return a category (`timeout`, `execution_error`) and the first line
+  of DuckDB's message,
+    with filesystem paths removed.
+
+  Limits are configurable with `Limits(timeout_seconds=..., max_rows=...,
+  memory_limit=..., threads=...)`.
+
+  ## Limits of the resource controls
+
+  These are known gaps, not bugs. They are acceptable for a single-user local
+  tool, but would need
+  work before a multi-user deployment.
+
+  - **The timeout is cooperative.** DuckDB stops at its next interrupt check,
+  so a query can run
+    slightly past the limit (about 0.5 s observed for a 0.5 s timeout). The
+  timeout does not cover
+    Python-side work after the rows are fetched.
+  - **Memory and thread settings are resource controls, not hard limits.** They
+  guide DuckDB's own
+    memory and worker-thread use; they do not cap the Python process, and the
+  memory limit does not
+    track every allocation. DuckDB shares one database instance between
+  connections to the same file
+    in one process, so concurrent queries share the 1 GB and 4 threads. Opening
+  the same file
+    elsewhere in the process with different settings fails.
+  - **Queries can spill to disk.** A query that exceeds `memory_limit` can
+  write temporary files to
+    a directory next to the database (`data/hmda.duckdb.tmp`), even with
+  external access disabled.
+    In a test with a 50 MB limit, one sort wrote about 350 MB of temporary
+  files. Temporary disk use
+    is not capped by these settings (DuckDB's default allows up to 90% of free
+  disk space).
+  - **The row limit caps rows returned, not rows computed.** A query still
+  computes its full result,
+    bounded only by the timeout and the resource controls, before rows are
+  fetched. The number of
+    columns and the size of each value are not capped.
+  - **Allowed operations can still be expensive.** A join without a condition,
+  a median over a large
+    group, or a recursive CTE without a stopping condition passes validation;
+  only the timeout and
+    the resource controls bound it.
+  - **Two parsers.** sqlglot validates the query, but DuckDB executes the
+  original text. If the two
+    ever interpret a query differently, layer 1 still applies, but it does not
+  block everything the
+    validator does. Anything sqlglot cannot parse is rejected.
+  - **No concurrency limit.** Nothing caps how many queries run at once; the
+  API layer must add
+    that, along with request rate limits.
+  - **Not a security boundary against local access.** The guard constrains
+  generated SQL. It does
+    not protect the database file from other processes or users on the machine.
+
+  ## Not yet done
+
+  - Deriving answer caveats (for example "originated loans only") from the
+  validated SQL's
+    `action_taken` filter. The qualified parse tree is kept for this.
+
+
+  This may or may not be related to the current task.</ide_selection>
+
+❯ can you add configurable 1GB temporary-disk limit (we might change later)
+  using max_temp_directory_size before locking configuration? also test that
+  the setting is applied and document it. also clarify that external access
+  restrictions still allow duckdb's internal temporary files. no any other
+  changes
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ DuckDB reports a 1GB setting as 953.6 MiB (10⁹ bytes), and refuses to change
+  it once the configuration is locked. Now the changes:
+⏺ Update(backend/sql_guard.py)
+  ⎿  Added 1 line
+      73      max_rows: int = 1000
+      74      memory_limit: str = "1GB"
+      75      threads: int = 4
+      76 +    max_temp_directory_size: str = "1GB"                       
+      77  
+      78  
+      79  class GuardError(Exception):
+
+⏺ Update(backend/sql_guard.py)
+  ⎿  Added 2 lines
+      113              "allow_community_extensions": False,
+      114              "memory_limit": limits.memory_limit,
+      115              "threads": limits.threads,
+      116 +            # Caps DuckDB's own temporary (spill) files, which
+          + external access settings do not block.                       
+      117 +            "max_temp_directory_size": limits.max_temp_directo
+          +ry_size,                                                      
+      118              # Must come last: after this, no setting can be ch
+           anged on this database instance.
+      119              "lock_configuration": True,
+      120          },
+
+⏺ Update(backend/sql_guard.py)
+  ⎿  Added 2 lines, removed 1 line
+       4  generated SQL, but neither is a guarantee against every dangero
+          us query:
+       5  
+       6  1. The database connection (open_query_connection): read-only, 
+          no file/network access, no
+       7 -   extension loading, locked configuration, and memory and thre
+         -ad settings as resource controls.                              
+       7 +   extension loading, locked configuration, and memory, thread 
+         +and temporary-disk settings as                                 
+       8 +   resource controls.                                          
+       9     The database file contains only the approved tables (scripts
+          /build_db.py verifies this, and
+      10     SqlGuard checks it again).
+      11  2. The validator (SqlGuard.validate): exactly one SELECT query;
+           only approved tables, referenced
+
+⏺ Update(backend/sql_guard.py)
+  ⎿  Added 2 lines, removed 2 lines
+      21    the DuckDB database instance, which DuckDB shares between con
+          nections to the same file in one
+      22    process, so concurrent queries share them, and not every allo
+          cation is tracked.
+      23  - A query that exceeds memory_limit can spill to a temporary di
+          rectory next to the database
+      24 -  (<db>.tmp), even with external access disabled. Temporary dis
+         -k use is not capped by these                                   
+      25 -  settings.                                                    
+      24 +  (<db>.tmp). Disabling external access blocks files a query na
+         +mes, not DuckDB's own internal                                 
+      25 +  temporary files, so spilling still happens; max_temp_director
+         +y_size (default 1GB) caps it.                                  
+      26  - The row limit caps rows *returned*, not rows computed: a quer
+          y still computes its full result
+      27    (bounded only by the timeout and the resource controls) befor
+          e rows are fetched. Columns and
+      28    cell sizes are not capped.
+
+⏺ Update(docs/sql-guard.md)
+  ⎿  Added 1 line, removed 1 line
+      11  | Setting | Value | Why |
+      12  |---|---|---|
+      13  | `read_only` | true | No writes to the database |
+      14 -| `enable_external_access` | false | No file or network access:
+         - blocks `read_csv`, `'file.csv'` as a table, `COPY`, `ATTACH`, 
+         -`glob`, `INSTALL`, and file reads during parsing |             
+      14 +| `enable_external_access` | false | No file or network access 
+         +by queries: blocks `read_csv`, `'file.csv'` as a table, `COPY`,
+         + `ATTACH`, `glob`, `INSTALL`, and file reads during parsing. Du
+         +ckDB's own internal temporary (spill) files are still allowed |
+      15  | `autoload_known_extensions`, `autoinstall_known_extensions` |
+           false | No extensions loaded or downloaded on demand (both def
+          ault to true) |
+      16  | `allow_community_extensions` | false | No third-party extensi
+          ons |
+      17  | `memory_limit` | 1GB | Resource control for DuckDB's memory u
+          se (not a hard process limit) |
+
+⏺ Update(docs/sql-guard.md)
+  ⎿  Added 1 line
+      16  | `allow_community_extensions` | false | No third-party extensi
+          ons |
+      17  | `memory_limit` | 1GB | Resource control for DuckDB's memory u
+          se (not a hard process limit) |
+      18  | `threads` | 4 | Resource control for DuckDB's worker threads 
+          (not a hard CPU limit) |
+      19 +| `max_temp_directory_size` | 1GB | Caps the temporary files Du
+         +ckDB writes when a query exceeds `memory_limit` |              
+      20  | `lock_configuration` | true | No query can change any of the 
+          above |
+      21  
+      22  The database file contains only the approved tables: `applicati
+          ons`, `denial_reasons`,
+
+⏺ Update(docs/sql-guard.md)
+  ⎿  Added 2 lines, removed 1 line
+      72  - Errors return a category (`timeout`, `execution_error`) and t
+          he first line of DuckDB's message,
+      73    with filesystem paths removed.
+      74  
+      75 -Limits are configurable with `Limits(timeout_seconds=..., max_r
+         -ows=..., memory_limit=..., threads=...)`.                      
+      75 +Limits are configurable with `Limits(timeout_seconds=..., max_r
+         +ows=..., memory_limit=..., threads=...,                        
+      76 +max_temp_directory_size=...)`.                                 
+      77  
+      78  ## Limits of the resource controls
+      79  
+
+⏺ Update(docs/sql-guard.md)
+  ⎿  Added 5 lines, removed 3 lines
+      89    in one process, so concurrent queries share the 1 GB and 4 th
+          reads. Opening the same file
+      90    elsewhere in the process with different settings fails.
+      91  - **Queries can spill to disk.** A query that exceeds `memory_l
+          imit` can write temporary files to
+      92 -  a directory next to the database (`data/hmda.duckdb.tmp`), ev
+         -en with external access disabled.                              
+      93 -  In a test with a 50 MB limit, one sort wrote about 350 MB of 
+         -temporary files. Temporary disk use                            
+      94 -  is not capped by these settings (DuckDB's default allows up t
+         -o 90% of free disk space).                                     
+      92 +  a directory next to the database (`data/hmda.duckdb.tmp`). Di
+         +sabling external access blocks                                 
+      93 +  files that a query names, not DuckDB's own internal temporary
+         + files, so spilling still happens:                             
+      94 +  in a test with a 50 MB memory limit, one sort wrote about 350
+         + MB of temporary files.                                        
+      95 +  `max_temp_directory_size` caps this at 1 GB by default (DuckD
+         +B's own default allows up to 90% of                            
+      96 +  free disk space); a query that needs more fails with an error
+         +.                                                              
+      97  - **The row limit caps rows returned, not rows computed.** A qu
+          ery still computes its full result,
+      98    bounded only by the timeout and the resource controls, before
+           rows are fetched. The number of
+      99    columns and the size of each value are not capped.
+
+⏺ Update(tests/test_sql_guard.py)
+  ⎿  Added 1 line
+      243      "SET memory_limit = '10GB'",
+      244      "SET enable_external_access = true",
+      245      "SET lock_configuration = false",
+      246 +    "SET max_temp_directory_size = '100GB'",                  
+      247      "CREATE TABLE x AS SELECT 1",
+      248      "INSERT INTO loan_type_labels VALUES (9, 'x')",
+      249      "SELECT * FROM raw_lar",
+
+⏺ Update(tests/test_sql_guard.py)
+  ⎿  Added 1 line
+      265              "'allow_community_extensions', 'lock_configuration
+           ', 'threads', 'access_mode')"
+      266          ).fetchall())
+      267          memory_limit = con.execute("SELECT current_setting('me
+           mory_limit')").fetchone()[0]
+      268 +        temp_limit = con.execute("SELECT current_setting('max_
+          +temp_directory_size')").fetchone()[0]                         
+      269      assert settings["enable_external_access"] == "false"
+      270      assert settings["autoload_known_extensions"] == "false"
+      271      assert settings["autoinstall_known_extensions"] == "false"
+
+⏺ Update(tests/test_sql_guard.py)
+  ⎿  Added 1 line
+      275      assert settings["access_mode"] == "read_only"
+      276      assert memory_limit.endswith("MiB") or memory_limit.endswi
+           th("GiB")
+      277      assert float(memory_limit.split()[0]) <= 1024
+      278 +    assert temp_limit == "953.6 MiB"  # DuckDB reports the def
+          +ault "1GB" (10**9 bytes) in MiB                               
+      279  
+      280  
+      281  def test_guard_refuses_database_with_extra_tables(tmp_path):
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I added a claim to the docs that a query needing more temporary space than the
+  cap "fails with an error". I'll verify that before finishing.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The sort finished despite a 100 MB cap, even though it previously wrote about
+  357 MB. I'll measure how much it actually writes with the cap in place.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The max_temp_directory_size cap didn't actually limit spilling—a sort wrote
+  ~355 MB despite a 10 MB cap. Next I'll test whether the cap functions at all
+  by varying read-only mode and external access settings.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The setting is applied (DuckDB reports 9.5 MiB) but doesn't appear enforced.
+  Before concluding that, I'll check if temp files are sparse by comparing
+  actual disk blocks with DuckDB's own accounting.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Confirmed the overshoot is real: DuckDB used ~342 MB of temp files against a
+  10 MB cap, since in version 1.5.6 this setting isn't enforced for large sorts.
+  I'll correct the docs and code comment to reflect this while keeping the
+  setting as requested.
+
+⏺ Update(backend/sql_guard.py)
+  ⎿  Added 2 lines, removed 1 line
+      114              "allow_community_extensions": False,
+      115              "memory_limit": limits.memory_limit,
+      116              "threads": limits.threads,
+      117 -            # Caps DuckDB's own temporary (spill) files, which
+          - external access settings do not block.                       
+      117 +            # Limit for DuckDB's own temporary (spill) files, 
+          +which external access settings do not                         
+      118 +            # block. Applied, but not enforced for every kind 
+          +of spill (see docs/sql-guard.md).                             
+      119              "max_temp_directory_size": limits.max_temp_directo
+           ry_size,
+      120              # Must come last: after this, no setting can be ch
+           anged on this database instance.
+      121              "lock_configuration": True,
+
+⏺ Update(backend/sql_guard.py)
+  ⎿  Added 2 lines, removed 1 line
+      22    process, so concurrent queries share them, and not every allo
+          cation is tracked.
+      23  - A query that exceeds memory_limit can spill to a temporary di
+          rectory next to the database
+      24    (<db>.tmp). Disabling external access blocks files a query na
+          mes, not DuckDB's own internal
+      25 -  temporary files, so spilling still happens; max_temp_director
+         -y_size (default 1GB) caps it.                                  
+      25 +  temporary files, so spilling still happens. max_temp_director
+         +y_size (default 1GB) is set, but                               
+      26 +  in testing with DuckDB 1.5.6 a large sort spilled well past i
+         +t, so it is not a reliable cap.                                
+      27  - The row limit caps rows *returned*, not rows computed: a quer
+          y still computes its full result
+      28    (bounded only by the timeout and the resource controls) befor
+          e rows are fetched. Columns and
+      29    cell sizes are not capped.
+
+⏺ Update(docs/sql-guard.md)
+  ⎿  Added 1 line, removed 1 line
+      16  | `allow_community_extensions` | false | No third-party extensi
+          ons |
+      17  | `memory_limit` | 1GB | Resource control for DuckDB's memory u
+          se (not a hard process limit) |
+      18  | `threads` | 4 | Resource control for DuckDB's worker threads 
+          (not a hard CPU limit) |
+      19 -| `max_temp_directory_size` | 1GB | Caps the temporary files Du
+         -ckDB writes when a query exceeds `memory_limit` |              
+      19 +| `max_temp_directory_size` | 1GB | Limit for the temporary fil
+         +es DuckDB writes when a query exceeds `memory_limit`; applied, 
+         +but not enforced for every kind of spill (see below) |         
+      20  | `lock_configuration` | true | No query can change any of the 
+          above |
+      21  
+      22  The database file contains only the approved tables: `applicati
+          ons`, `denial_reasons`,
+
+⏺ Update(docs/sql-guard.md)
+  ⎿  Added 5 lines, removed 2 lines
+       92    a directory next to the database (`data/hmda.duckdb.tmp`). D
+           isabling external access blocks
+       93    files that a query names, not DuckDB's own internal temporar
+           y files, so spilling still happens:
+       94    in a test with a 50 MB memory limit, one sort wrote about 35
+           0 MB of temporary files.
+       95 -  `max_temp_directory_size` caps this at 1 GB by default (Duck
+          -DB's own default allows up to 90% of                          
+       96 -  free disk space); a query that needs more fails with an erro
+          -r.                                                            
+       95 +  `max_temp_directory_size` is set to 1 GB by default (DuckDB'
+          +s own default allows up to 90% of                             
+       96 +  free disk space), and the tests check it is applied. It is n
+          +ot a reliable cap, though: with                               
+       97 +  DuckDB 1.5.6, the same sort still wrote about 355 MB with th
+          +e setting at 10 MB (DuckDB's own                              
+       98 +  `duckdb_temporary_files()` reported about 342 MB), and finis
+          +hed without an error. Treat it as a                           
+       99 +  best-effort limit; the timeout is what bounds how long a que
+          +ry can keep writing.                                          
+      100  - **The row limit caps rows returned, not rows computed.** A q
+           uery still computes its full result,
+      101    bounded only by the timeout and the resource controls, befor
+           e rows are fetched. The number of
+      102    columns and the size of each value are not capped.
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I've added the 1 GB temporary-disk setting, a test that it's applied, and
+  documentation, but in my tests it doesn't actually cap spilling in DuckDB
+  1.5.6, so the docs say that rather than promising a hard limit. All 113 tests
+  pass.
+
+  - Setting: max_temp_directory_size is a new Limits field, defaulting to "1GB"
+    so you can change it later. It's passed to the connection before
+    lock_configuration.
+  - Tests: two additions.
+    - The settings test checks the value is applied. DuckDB reports 1GB as 953.6
+      MiB, because 1 GB means 10⁹ bytes here.
+    - SET max_temp_directory_size = '100GB' is added to the hostile statements,
+      confirming a query can't raise it once the configuration is locked.
+  - External access: the docs now make clear that disabling external access
+    blocks files a query names, but not DuckDB's own internal temporary files,
+    so spilling still happens.
+
+  What the setting does and doesn't do: I measured a large sort with a 50 MB
+  memory limit, using three methods: logical file size, actual disk blocks, and
+  DuckDB's own duckdb_temporary_files().
+
+  ┌────────────────────────┬─────────────────┬────────────────────┬──────────┐
+  │ Temporary-disk setting │ Actual disk use │ DuckDB's own count │ Outcome  │
+  ├────────────────────────┼─────────────────┼────────────────────┼──────────┤
+  │ 10 GB                  │ ~357 MB         │ ~344 MB            │ finished │
+  ├────────────────────────┼─────────────────┼────────────────────┼──────────┤
+  │ 100 MB                 │ ~356 MB         │ not measured       │ finished │
+  ├────────────────────────┼─────────────────┼────────────────────┼──────────┤
+  │ 10 MB                  │ ~356 MB         │ ~342 MB            │ finished │
+  └────────────────────────┴─────────────────┴────────────────────┴──────────┘
+
+  That happened in every configuration I tried: read-write or read-only,
+  external access on or off, locked or not. DuckDB reports the setting correctly
+  but didn't enforce it for this kind of spill.
+
+  I had first written that the setting "caps" spilling and that over-limit
+  queries fail with an error. I checked before finishing and replaced that with
+  what the measurements show: the setting is applied, it's a best-effort limit,
+  and the timeout is what actually bounds how long a query can keep writing.
+
+  I didn't add a test asserting the cap is enforced, because it would fail
+  today. If you want this behaviour recorded, a test marked as an expected
+  failure would flag the day a DuckDB upgrade starts enforcing the cap.
+
+❯ <ide_selection>The user selected the lines 1 to 118 from
+  /Users/azizzeynalli/hmda-text-to-sql/docs/sql-guard.md:
+  # SQL guard
+
+  `backend/sql_guard.py` validates and runs one generated SQL query. It has two
+  complementary layers:
+  each covers gaps in the other, and together they reduce the risk from
+  generated SQL. Neither is a
+  guarantee against every dangerous query. Tests: `tests/test_sql_guard.py`.
+
+  ## Layer 1: the database connection
+
+  Every query runs on a new connection opened with:
+
+  | Setting | Value | Why |
+  |---|---|---|
+  | `read_only` | true | No writes to the database |
+  | `enable_external_access` | false | No file or network access by queries:
+  blocks `read_csv`, `'file.csv'` as a table, `COPY`, `ATTACH`, `glob`,
+  `INSTALL`, and file reads during parsing. DuckDB's own internal temporary
+  (spill) files are still allowed |
+  | `autoload_known_extensions`, `autoinstall_known_extensions` | false | No
+  extensions loaded or downloaded on demand (both default to true) |
+  | `allow_community_extensions` | false | No third-party extensions |
+  | `memory_limit` | 1GB | Resource control for DuckDB's memory use (not a hard
+  process limit) |
+  | `threads` | 4 | Resource control for DuckDB's worker threads (not a hard
+  CPU limit) |
+  | `max_temp_directory_size` | 1GB | Limit for the temporary files DuckDB
+  writes when a query exceeds `memory_limit`; applied, but not enforced for
+  every kind of spill (see below) |
+  | `lock_configuration` | true | No query can change any of the above |
+
+  The database file contains only the approved tables: `applications`,
+  `denial_reasons`,
+  `loan_type_labels`, `action_taken_labels` and `denial_reason_labels`. The
+  build script verifies this
+  after building, and `SqlGuard` refuses to start if the file contains anything
+  else.
+
+  Read-only mode alone is not enough: it does not stop file reads, extension
+  loading or metadata
+  queries. The tests run hostile SQL directly on this connection, bypassing the
+  validator, to check
+  that it blocks those statements without the validator's help. It does not
+  block everything the
+  validator does: for example, it still allows metadata queries such as `PRAGMA
+  database_list` and
+  functions such as `current_setting`.
+
+  ## Layer 2: the validator
+
+  `SqlGuard.validate(sql)` accepts a query only if all of the following hold.
+  Each failure has a
+  stable category for the model to retry against.
+
+  1. **Not empty** (`empty`).
+  2. **Parses with sqlglot** (DuckDB dialect); anything it cannot parse is
+  rejected (`parse_error`).
+  3. **Exactly one statement** (`multiple_statements`), and it is a query:
+  SELECT, WITH ... SELECT
+     or a set operation (`not_select`).
+  4. **DuckDB's own parser agrees**: one statement of type SELECT. This runs on
+  the restricted
+     connection, because DuckDB reads files while parsing some statements (for
+  example
+     `IMPORT DATABASE`). DuckDB reports `PRAGMA`, `DESCRIBE`, `SUMMARIZE` and
+  `SHOW` as SELECT, so
+     this check backs up step 3 but cannot replace it.
+  5. **Only approved tables, by plain name** (`table_not_allowed`,
+  `qualified_name`). Names are
+     compared case-insensitively, as DuckDB does. A CTE name is accepted only
+  where it is in scope:
+     in the body of the query that defines it (including that query's
+  subqueries), and in later CTEs
+     of the same `WITH` list (or its own definition, if `RECURSIVE`). The same
+  name used anywhere
+     else must be an approved table.
+  6. **No table functions** (`table_function`): `read_csv`, `query()`,
+  `range()`, `duckdb_tables()`,
+     `LATERAL` and similar.
+  7. **Only allowlisted functions** (`function_not_allowed`). The list in
+  `ALLOWED_FUNCTIONS` covers
+     aggregates, window functions, conditionals, casts, rounding and a few text
+  functions. Anything
+     else is rejected, even if it is harmless (for example `md5`): a function
+  is not assumed safe
+     just because it is not known to be dangerous. Extend the list
+  deliberately.
+  8. **Every column exists** (`unknown_column`), checked with sqlglot's
+  qualifier against the live
+     schema. The message names the missing column, so the model can correct it.
+
+  The validated query keeps the original SQL text (what runs and what the user
+  sees) and the
+  qualified parse tree (for later checks, such as deriving caveats from the
+  SQL's filters).
+
+  ## Running a query
+
+  `SqlGuard.run(validated)` accepts only a `ValidatedQuery`. It opens a fresh
+  connection, starts a
+  timer that interrupts the query after `timeout_seconds` (default 5), fetches
+  at most
+  `max_rows + 1` rows (default 1,000), and returns columns, rows, `truncated`
+  and elapsed time.
+
+  - If the query produced more than `max_rows` rows, the first `max_rows` are
+  returned and
+    `truncated` is true. Results are never cut silently.
+  - The SQL is not rewritten to add a limit, so the query's own `ORDER BY`
+  decides which rows are
+    returned.
+  - Errors return a category (`timeout`, `execution_error`) and the first line
+  of DuckDB's message,
+    with filesystem paths removed.
+
+  Limits are configurable with `Limits(timeout_seconds=..., max_rows=...,
+  memory_limit=..., threads=...,
+  max_temp_directory_size=...)`.
+
+  ## Limits of the resource controls
+
+  These are known gaps, not bugs. They are acceptable for a single-user local
+  tool, but would need
+  work before a multi-user deployment.
+
+  - **The timeout is cooperative.** DuckDB stops at its next interrupt check,
+  so a query can run
+    slightly past the limit (about 0.5 s observed for a 0.5 s timeout). The
+  timeout does not cover
+    Python-side work after the rows are fetched.
+  - **Memory and thread settings are resource controls, not hard limits.** They
+  guide DuckDB's own
+    memory and worker-thread use; they do not cap the Python process, and the
+  memory limit does not
+    track every allocation. DuckDB shares one database instance between
+  connections to the same file
+    in one process, so concurrent queries share the 1 GB and 4 threads. Opening
+  the same file
+    elsewhere in the process with different settings fails.
+  - **Queries can spill to disk.** A query that exceeds `memory_limit` can
+  write temporary files to
+    a directory next to the database (`data/hmda.duckdb.tmp`). Disabling
+  external access blocks
+    files that a query names, not DuckDB's own internal temporary files, so
+  spilling still happens:
+    in a test with a 50 MB memory limit, one sort wrote about 350 MB of
+  temporary files.
+    `max_temp_directory_size` is set to 1 GB by default (DuckDB's own default
+  allows up to 90% of
+    free disk space), and the tests check it is applied. It is not a reliable
+  cap, though: with
+    DuckDB 1.5.6, the same sort still wrote about 355 MB with the setting at 10
+  MB (DuckDB's own
+    `duckdb_temporary_files()` reported about 342 MB), and finished without an
+  error. Treat it as a
+    best-effort limit; the timeout is what bounds how long a query can keep
+  writing.
+  - **The row limit caps rows returned, not rows computed.** A query still
+  computes its full result,
+    bounded only by the timeout and the resource controls, before rows are
+  fetched. The number of
+    columns and the size of each value are not capped.
+  - **Allowed operations can still be expensive.** A join without a condition,
+  a median over a large
+    group, or a recursive CTE without a stopping condition passes validation;
+  only the timeout and
+    the resource controls bound it.
+  - **Two parsers.** sqlglot validates the query, but DuckDB executes the
+  original text. If the two
+    ever interpret a query differently, layer 1 still applies, but it does not
+  block everything the
+    validator does. Anything sqlglot cannot parse is rejected.
+  - **No concurrency limit.** Nothing caps how many queries run at once; the
+  API layer must add
+    that, along with request rate limits.
+  - **Not a security boundary against local access.** The guard constrains
+  generated SQL. It does
+    not protect the database file from other processes or users on the machine.
+
+  ## Not yet done
+
+  - Deriving answer caveats (for example "originated loans only") from the
+  validated SQL's
+    `action_taken` filter. The qualified parse tree is kept for this.
+
+
+  This may or may not be related to the current task.</ide_selection>
+
+❯ keep the setting, but describe its enforcement as unverified based on this
+  experiment. save the minimal reproduction and command so the finding is
+  reproducible. clarify that the timeout does not cap disk usage. do not
+  investigate further now
+
+⏺ Write(scripts/repro_temp_dir_limit.py)
+  ⎿  Wrote 83 lines to scripts/repro_temp_dir_limit.py
+       1 """Minimal reproduction: does DuckDB enforce max_temp_directory_
+       2
+         0MB]
+       4
+         t data is not touched), opens it
+          memory_limit, runs a sort that
+         sk and by DuckDB itself.
+       8
+         nished without an error after
+         ) reported about 342 MB).
+     … +91 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Confirmed: the query writes 355 MB in 0.5 seconds regardless of a 10 MB or 10
+  GB cap, well before any 5-second timeout, and the temp directory gets cleaned
+  up afterward. Now I'll update the documentation.
+
+⏺ Update(scripts/repro_temp_dir_limit.py)
+  ⎿  Added 3 lines, removed 2 lines
+       6  with the same settings style as backend/sql_guard.py but a smal
+          l memory_limit, runs a sort that
+       7  must spill, and reports the peak temporary-file usage seen on d
+          isk and by DuckDB itself.
+       8  
+       9 -Observed with duckdb 1.5.6 on macOS: with --cap 10MB the sort f
+         -inished without an error after                                 
+      10 -writing about 355 MB of temporary files (duckdb_temporary_files
+         -() reported about 342 MB).                                     
+       9 +Observed with duckdb 1.5.6 on macOS: with --cap 10MB the sort f
+         +inished without an error in about                              
+      10 +0.5 s after writing about 355 MB of temporary files (duckdb_tem
+         +porary_files() reported 342-350 MB                             
+      11 +across runs), the same as with --cap 10GB.                     
+      12  """
+      13  import argparse
+      14  import os
+
+⏺ Update(docs/sql-guard.md)
+  ⎿  Added 1 line, removed 1 line
+      16  | `allow_community_extensions` | false | No third-party extensi
+          ons |
+      17  | `memory_limit` | 1GB | Resource control for DuckDB's memory u
+          se (not a hard process limit) |
+      18  | `threads` | 4 | Resource control for DuckDB's worker threads 
+          (not a hard CPU limit) |
+      19 -| `max_temp_directory_size` | 1GB | Limit for the temporary fil
+         -es DuckDB writes when a query exceeds `memory_limit`; applied, 
+         -but not enforced for every kind of spill (see below) |         
+      19 +| `max_temp_directory_size` | 1GB | Limit for the temporary fil
+         +es DuckDB writes when a query exceeds `memory_limit`; applied, 
+         +but enforcement is unverified (see below) |                    
+      20  | `lock_configuration` | true | No query can change any of the 
+          above |
+      21  
+      22  The database file contains only the approved tables: `applicati
+          ons`, `denial_reasons`,
+
+⏺ Update(docs/sql-guard.md)
+  ⎿  Added 9 lines, removed 4 lines
+       93    files that a query names, not DuckDB's own internal temporar
+           y files, so spilling still happens:
+       94    in a test with a 50 MB memory limit, one sort wrote about 35
+           0 MB of temporary files.
+       95    `max_temp_directory_size` is set to 1 GB by default (DuckDB'
+           s own default allows up to 90% of
+       96 -  free disk space), and the tests check it is applied. It is n
+          -ot a reliable cap, though: with                               
+       97 -  DuckDB 1.5.6, the same sort still wrote about 355 MB with th
+          -e setting at 10 MB (DuckDB's own                              
+       98 -  `duckdb_temporary_files()` reported about 342 MB), and finis
+          -hed without an error. Treat it as a                           
+       99 -  best-effort limit; the timeout is what bounds how long a que
+          -ry can keep writing.                                          
+       96 +  free disk space), and the tests check it is applied. Whether
+          + DuckDB enforces it is unverified:                            
+       97 +  in one experiment with DuckDB 1.5.6, a sort still wrote abou
+          +t 355 MB of temporary files with the                          
+       98 +  setting at 10 MB (DuckDB's own `duckdb_temporary_files()` re
+          +ported 342-350 MB) and finished                               
+       99 +  without an error. We have not investigated why, so do not re
+          +ly on it as a cap. To reproduce:                              
+      100 +  `.venv/bin/python scripts/repro_temp_dir_limit.py --cap 10MB
+          +` (it uses a throwaway database in a                          
+      101 +  temporary directory, not the project data).                 
+      102 +- **The timeout does not cap disk usage.** It limits how long 
+          +a query runs, not how much it                                 
+      103 +  writes. The sort above wrote about 355 MB of temporary files
+          + in about 0.5 s, well within the                              
+      104 +  default 5-second timeout.                                   
+      105  - **The row limit caps rows returned, not rows computed.** A q
+           uery still computes its full result,
+      106    bounded only by the timeout and the resource controls, befor
+           e rows are fetched. The number of
+      107    columns and the size of each value are not capped.
+
+⏺ Update(backend/sql_guard.py)
+  ⎿  Added 2 lines, removed 1 line
+      116              "memory_limit": limits.memory_limit,
+      117              "threads": limits.threads,
+      118              # Limit for DuckDB's own temporary (spill) files, 
+           which external access settings do not
+      119 -            # block. Applied, but not enforced for every kind 
+          -of spill (see docs/sql-guard.md).                             
+      119 +            # block. Applied, but enforcement is unverified (s
+          +ee docs/sql-guard.md and                                      
+      120 +            # scripts/repro_temp_dir_limit.py).               
+      121              "max_temp_directory_size": limits.max_temp_directo
+           ry_size,
+      122              # Must come last: after this, no setting can be ch
+           anged on this database instance.
+      123              "lock_configuration": True,
+
+⏺ Update(backend/sql_guard.py)
+  ⎿  Added 3 lines, removed 1 line
+      23  - A query that exceeds memory_limit can spill to a temporary di
+          rectory next to the database
+      24    (<db>.tmp). Disabling external access blocks files a query na
+          mes, not DuckDB's own internal
+      25    temporary files, so spilling still happens. max_temp_director
+          y_size (default 1GB) is set, but
+      26 -  in testing with DuckDB 1.5.6 a large sort spilled well past i
+         -t, so it is not a reliable cap.                                
+      26 +  its enforcement is unverified: in one experiment with DuckDB 
+         +1.5.6 a sort spilled well past it                              
+      27 +  (reproduce with scripts/repro_temp_dir_limit.py). The timeout
+         + does not cap disk usage either;                               
+      28 +  it limits run time, not how much a query writes.             
+      29  - The row limit caps rows *returned*, not rows computed: a quer
+          y still computes its full result
+      30    (bounded only by the timeout and the resource controls) befor
+          e rows are fetched. Columns and
+      31    cell sizes are not capped.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I kept the setting, rewrote its description as unverified, saved a
+  reproduction, and documented that the timeout doesn't cap disk usage. All 113
+  tests still pass. I didn't investigate the cause further.
+
+  - Reproduction: scripts/repro_temp_dir_limit.py. Run it with:
+  .venv/bin/python scripts/repro_temp_dir_limit.py --cap 10MB
+    It builds a throwaway database in a temporary directory, so the project data
+    isn't touched, and deletes it afterwards. It runs a sort that must spill to
+    disk, with a 50 MB memory limit, and prints the peak temporary-file usage
+    on disk and as DuckDB reports it. I ran it twice just now:
+
+  | Requested cap | What DuckDB reports for the setting | On disk | DuckDB's own
+  count | Outcome                   |
+  |---------------|-------------------------------------|---------|-------------
+  -------|---------------------------|
+  | 10 MB         | 9.5 MiB                             | 355 MB  | 350 MB
+        | finished, no error, 0.5 s |
+  | 10 GB         | 9.3 GiB                             | 357 MB  | 358 MB
+        | finished, no error, 0.5 s |
+
+  - Enforcement described as unverified: in docs/sql-guard.md (the settings
+    table and the spill section), the code comment, and the module docstring.
+    Each says the setting is applied and tested, but whether DuckDB enforces it
+    is unverified, based on one experiment. They also say the cause hasn't been
+    investigated and point to the reproduction command.
+  - Timeout: a new bullet in the docs, and a line in the docstring, say the
+    timeout limits run time, not how much a query writes. The reproduction shows
+    why that matters: about 355 MB was written in 0.5 seconds, well inside the
+    default 5-second timeout.

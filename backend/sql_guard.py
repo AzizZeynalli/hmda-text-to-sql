@@ -63,6 +63,9 @@ ALLOWED_FUNCTIONS = frozenset({
     "STDDEV", "STDDEV_SAMP", "STDDEV_POP", "VARIANCE", "VARIANCE_POP",
     # window functions
     "ROW_NUMBER", "RANK", "DENSE_RANK", "PERCENT_RANK", "CUME_DIST", "NTILE", "LAG", "LEAD",
+    # boolean operators: sqlglot models AND/OR as functions, so they must be listed here.
+    # Population rules (where action_taken filters may appear) are a separate pipeline check.
+    "AND", "OR",
     # conditionals, casts and arithmetic
     "CASE", "IF", "COALESCE", "NULLIF", "CAST", "TRY_CAST", "ROUND", "ABS", "FLOOR", "CEIL",
     "GREATEST", "LEAST",

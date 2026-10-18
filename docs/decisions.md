@@ -23,9 +23,8 @@ What I considered:
   below).
 
 One risk I found with DuckDB: it can read files and load extensions from SQL
-(`read_csv`, `COPY`, `ATTACH`, `INSTALL`), even on a read-only connection. So
-I plan to disable external access and block those functions in the query
-validator.
+(`read_csv`, `COPY`, `ATTACH`, `INSTALL`), even on a read-only connection. 
+The query connection disables external access, and the validator restricts statements, tables and functions.
 
 If this were deployed for a real customer, I'd point the same pipeline at
 their database (e.g. Postgres or Snowflake) and add database permissions
@@ -63,7 +62,7 @@ public data has no application ID, so I can't tell whether these are real
 separate applications that happen to look the same or actual duplicates.
 Removing them would be a guess.
 
-The original CSV stays unchanged. Cleaning will happen when loading into DuckDB,
+The original CSV stays unchanged. Cleaning happens when loading into DuckDB,
 using column-specific rules based on the HMDA documentation. The dataset is
 not committed to the repo.
 
@@ -82,9 +81,10 @@ What I considered:
 Text-to-SQL seemed like the best balance. It's flexible, it can be validated,
 and it's easy to show the user the exact query behind each answer.
 
-I'm not rejecting defined metrics, though. Things like "denial rate" will
-still have fixed definitions in the backend, and the model will be told to
-use them. What I rejected is limiting the whole app to predefined queries.
+I'm not rejecting defined metrics. Metric definitions and default
+populations are documented in the backend context files. What I rejected
+is limiting the whole app to predefined queries. Rates and percentages
+are deferred for now.
 
 ## Frontend and backend: React + FastAPI
 
@@ -103,7 +103,7 @@ on the backend.
 
 ## Shared Python pipeline
 
-The question-to-answer pipeline will be a plain Python module that doesn't
+The question-to-result pipeline is a plain Python module that doesn't
 depend on FastAPI or React. The API and the evaluation script will both call
 it.
 
@@ -128,9 +128,9 @@ The model call will sit behind one small function, so switching models
 should mostly mean changing that function, though a new model may also need
 prompt or schema changes. I'll revisit the choice after running the
 evaluation and comparing correctness, speed, and cost. Reviewers add their own API key in a
-`.env` file (an `.env.example` will be included).
+`.env` file (an `.env.example` is included).
 
-The model will only write SQL. Every number shown to the user will come from
+The model returns SQL or a clarification/refusal response. Numerical findings come from executed query results. Every number shown to the user will come from
 the executed query result, not from the model's text. Also, SQL that runs
 without errors can still answer the wrong question, which is why the
 evaluation checks results and not just whether the query ran.
@@ -157,10 +157,30 @@ asking a clarifying question or explaining why it can't answer).
 I'll measure whether results are correct, not just whether the SQL was valid
 or ran. I'll write up the failures and limitations too.
 
+## LLM pipeline and validation
+
+Each request makes one model call and returns a structured SQL,
+clarification or refusal response. Automatic retries are deferred so
+the first version's failures are visible and easier to evaluate.
+
+Generated SQL passes through the SQL guard and a narrow population
+check before execution. If the population cannot be verified, the
+request stops rather than guessing.
+
+The default populations are:
+- Loan amount statistics: originated loans, action_taken = 1.
+- Denial reasons: denied applications, action_taken = 3.
+
+Offline tests use a fake model and need no API key. Both assignment
+examples have also matched the independent references in live
+development checks. The initial denial-query failure and manual
+rerun are documented in docs/llm-smoke-tests.md.
+
+See docs/sql-guard.md for validation rules, configurable execution
+limits and their limitations.
+
 ## Still open
 
-- Denominators for any percentages
-- Rules for when to ask a clarifying question and when to refuse
-- The structured response format from the model
-- SQL validation rules and execution limits
-- Additional evaluation questions and expected results beyond two baseline calculations
+- Plain-language answers and user-facing caveats
+- Additional evaluation questions and expected results
+- Whether to support rates and percentages, and their denominators

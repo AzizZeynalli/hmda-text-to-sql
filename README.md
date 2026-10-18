@@ -7,12 +7,16 @@ Implemented:
 - duckdb ingestion (preserve all source rows)
 - reference calculations and SQL comparisons for average loan amount by loan type and main denial reasons
 - SQL guard: validation and restricted execution of a single read-only query (see `docs/sql-guard.md`)
+- Sonnet integration with structured SQL, clarification and refusal responses
+- population checks and request logging
+- offline pipeline tests using fake model
+- live smoke tests for both assignment examples (see docs/llm-smoke-tests.md)
 
 Will be implemented:
-- LLM integration
-- clear population labels and answer caveats
+- Plain-language answers and user-facing caveats
 - FastAPI backend
 - React interface
+- Broader question evaluation
 
 
 ## Setup
@@ -33,6 +37,22 @@ Place the dataset at `data/raw/county_06037-06083.csv` (2024 HMDA, Los Angeles a
 ```
 
 This reads the CSV without modifying it and builds `data/hmda.duckdb`, keeping all 208,881 rows. If a validation check fails, the temporary build is removed and any existing database is left unchanged.
+
+## Ask a question
+
+Copy `.env.example` to `.env` and set `ANTHROPIC_API_KEY`:
+
+```bash
+cp .env.example .env
+```
+
+Then run:
+
+```bash
+.venv/bin/python scripts/ask.py "What is the average loan amount by loan type?"
+```
+
+Live questions require an Anthropic API key and incur API charges.
 
 ## Check the SQL against independent reference values
 

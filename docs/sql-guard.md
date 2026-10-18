@@ -52,7 +52,10 @@ stable category for the model to retry against.
 7. **Only allowlisted functions** (`function_not_allowed`). The list in `ALLOWED_FUNCTIONS` covers
    aggregates, window functions, conditionals, casts, rounding and a few text functions. Anything
    else is rejected, even if it is harmless (for example `md5`): a function is not assumed safe
-   just because it is not known to be dangerous. Extend the list deliberately.
+   just because it is not known to be dangerous. Extend the list deliberately. sqlglot models
+   the boolean operators `AND` and `OR` as functions, so they are on the list too; `EXISTS` is
+   not. Where `action_taken` filters may appear is a separate check in the question pipeline,
+   not part of the guard.
 8. **Every column exists** (`unknown_column`), checked with sqlglot's qualifier against the live
    schema. The message names the missing column, so the model can correct it.
 
@@ -116,7 +119,8 @@ work before a multi-user deployment.
 - **Not a security boundary against local access.** The guard constrains generated SQL. It does
   not protect the database file from other processes or users on the machine.
 
-## Not yet done
+## Population check
 
-- Deriving answer caveats (for example "originated loans only") from the validated SQL's
-  `action_taken` filter. The qualified parse tree is kept for this.
+The population (the `action_taken` codes a query covers) is read from the validated SQL's qualified
+parse tree by `backend/population.py`, not by the guard. See that module's docstring for the
+supported filter shapes. Answer caveats built from it are not done yet.

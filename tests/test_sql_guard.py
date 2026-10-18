@@ -200,9 +200,49 @@ def test_rejects_table_functions(guard, sql):
     "SELECT read_blob('x')",
     "SELECT unnest([1, 2])",
     "SELECT getenv('HOME')",
+    "SELECT 1 WHERE EXISTS (SELECT 1 FROM applications)",  # EXISTS is not allowlisted
 ])
 def test_rejects_functions_not_on_allowlist(guard, sql):
     assert rejected(guard, sql).category == "function_not_allowed"
+
+
+# --- Boolean operators (regression: sqlglot models AND/OR as functions) -----------------------
+
+def test_and_filter_matches_reference(guard, reference):
+    result = guard.validate_and_run(
+        "SELECT count(*) FROM applications WHERE action_taken = 1 AND loan_type = 1")
+    assert result.rows == [(reference["amounts"]["1"]["count"],)]
+
+
+def test_or_filter_matches_reference(guard, reference):
+    result = guard.validate_and_run(
+        "SELECT count(*) FROM applications WHERE action_taken = 1 AND (loan_type = 2 OR loan_type = 3)")
+    expected = reference["amounts"]["2"]["count"] + reference["amounts"]["3"]["count"]
+    assert result.rows == [(expected,)]
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT count(*) FROM applications WHERE loan_type = 1 OR loan_type = 2",
+    "SELECT count(*) FROM applications WHERE NOT (loan_type = 1 AND county_code = '06037')",
+    "SELECT loan_type, count(*) FROM applications GROUP BY loan_type HAVING count(*) > 10 AND min(loan_amount) > 0",
+    "SELECT count(*) FROM applications a JOIN loan_type_labels l ON l.code = a.loan_type AND l.code < 3",
+    "SELECT sum(CASE WHEN loan_type = 1 AND county_code = '06083' THEN 1 ELSE 0 END) FROM applications",
+    "SELECT count(*) FROM applications WHERE loan_amount BETWEEN 100000 AND 200000",
+])
+def test_accepts_boolean_operators(guard, sql):
+    guard.validate_and_run(sql)
+
+
+@pytest.mark.parametrize("sql, category", [
+    ("SELECT count(*) FROM applications WHERE action_taken = 1 AND md5('x') = 'y'", "function_not_allowed"),
+    ("SELECT count(*) FROM applications WHERE loan_type = 1 OR current_setting('threads') = '4'",
+     "function_not_allowed"),
+    ("SELECT count(*) FROM applications WHERE action_taken = 1 AND loan_type IN (SELECT * FROM read_csv('x.csv'))",
+     "table_function"),
+    ("SELECT count(*) FROM applications WHERE action_taken = 1 AND credit_score > 700", "unknown_column"),
+])
+def test_boolean_operators_do_not_bypass_other_checks(guard, sql, category):
+    assert rejected(guard, sql).category == category
 
 
 def test_unknown_column_gives_helpful_message(guard):

@@ -1,0 +1,1754 @@
+
+❯ read the assignment, decisions, README, and SQL-guard docs. next step is LLM
+  integration - lets use Sonnet. lets start with one call returning SQL,
+  clarification, or refusal.  no automatic retries initially
+
+  every query must pass the guard, and displayed statistics must come from
+  execution. keep our default population filters explicit in SQL. support a
+  fake model for offline tests and record basic request details for evaluation
+
+  i will draft the schema descriptions and domain rules. propose their location
+  and response format. propose the design before implementing. no fastapi
+  endpoints or UI yet
+
+⏺ I'll start by reading the docs and current code.
+
+  Read 1 file, ran 4 shell commands (ctrl+o to expand)
+
+⏺ Skill(claude-api)
+  ⎿  Successfully loaded skill · 1 tool allowed
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+⏺ I've read the assignment, decisions.md, the README, sql-guard.md, sql_guard.py
+  and the build schema. Here is the design. I haven't written any code yet.
+
+  LLM integration design (one call, no retries)
+
+  Flow
+
+  question
+    → build prompt (schema descriptions + domain rules + live schema + allowed
+  functions)
+    → one model call (Sonnet 5.5)
+    → parse the structured reply: sql | clarification | refusal
+    → if sql: SqlGuard.validate → population check → SqlGuard.run
+    → PipelineResult (+ one request record)
+
+  Each question gets exactly one model call. If the guard rejects the SQL, the
+  run ends with status sql_rejected and the guard's error category. It does not
+  go back to the model. The SDK retries 429, 5xx and connection errors twice by
+  default, so I'll set max_retries=0 to match "no automatic retries". I also
+  won't turn on the API's refusal fallback to another model, because that is a
+  retry on a different model.
+
+  Files
+
+  File: backend/model_client.py
+  Purpose: ModelClient protocol. AnthropicModel (Sonnet 5.5) and FakeModel both
+  return the raw reply text plus metadata (stop reason, usage, request id,
+  latency).
+  ────────────────────────────────────────
+  File: backend/prompt.py
+  Purpose: Builds the system prompt. It checks your descriptions against
+  SqlGuard.schema, lists ALLOWED_FUNCTIONS from the guard, and returns a prompt
+   hash for the logs.
+  ────────────────────────────────────────
+  File: backend/pipeline.py
+  Purpose: answer_question(question, guard, model, recorder) -> PipelineResult.
+  No framework code, so FastAPI and the eval can both call it later.
+  ────────────────────────────────────────
+  File: backend/request_log.py
+  Purpose: Writes one JSONL record per request. Tests use an in-memory recorder.
+  ────────────────────────────────────────
+  File: backend/context/schema.toml
+  Purpose: You write this: table and column descriptions.
+  ────────────────────────────────────────
+  File: backend/context/domain_rules.md
+  Purpose: You write this: default populations, metric definitions, rules for
+  when to clarify or refuse, and caveats.
+  ────────────────────────────────────────
+  File: scripts/ask.py
+  Purpose: Small CLI for manual live checks (ask.py "question"). It prints the
+  status, SQL and rows.
+  ────────────────────────────────────────
+  File: tests/test_pipeline.py, tests/test_prompt.py
+  Purpose: Offline tests using FakeModel.
+
+  Where your drafts go, and their format
+
+  schema.toml is structured so a test can check it against the live database.
+  Python 3.11 reads TOML with the standard library (tomllib), so it adds no
+  dependency.
+
+  [tables.applications]
+  description = "One row per application record (2024 public LAR, LA + Santa
+  Barbara). 343 identical rows kept."
+
+  [tables.applications.columns.action_taken]
+  description = "Outcome of the application."
+  labels = "action_taken_labels"      # optional: the label table to join
+
+  [tables.applications.columns.loan_amount]
+  description = "Dollars, rounded to the midpoint of a $10,000 range."
+
+  Two tests will check it:
+  - Every described table and column exists.
+  - Every live column has a description.
+
+  The column types come from the database, so you don't write them.
+
+  domain_rules.md is prose that goes into the prompt as you write it. I suggest
+  these headings:
+  - Default populations
+  - Metric definitions
+  - Clarify vs refuse
+  - SQL conventions (join label tables, use all four denial reason slots)
+
+  Don't put eval questions in it as examples, or the evaluation will test
+  questions the model has already seen.
+
+  Model reply format
+
+  The reply uses structured outputs (output_config.format, JSON schema), not a
+  tool call, because Sonnet 5.5 rejects forced tool use. The schema is an anyOf
+  of three shapes, so a sql reply can't arrive without its SQL:
+
+  { "kind": "sql",
+    "sql": "SELECT ...",
+    "population": { "action_taken": [1] },      // or "all"
+    "assumptions": ["Originated loans only (default)"],
+    "explanation": "Mean and median loan amount per loan type" }
+
+  { "kind": "clarification",
+    "question": "Do you mean originated loans or all applications?",
+    "options": ["Originated loans", "All applications"] }
+
+  { "kind": "refusal",
+    "reason": "unknown_field" | "not_in_dataset" | "not_a_data_question",
+    "message": "The data has no credit score field." }
+
+  How this meets your requirements:
+  - Statistics come from execution. The model never writes the answer.
+    explanation only describes the calculation. The plain-language answer is a
+    later step, built from the result rows. A test will check that no model text
+    is ever reported as a result.
+  - Default population filters stay explicit in SQL. The rules tell the model to
+    always write the action_taken filter (there are no views that could hide
+    it). The model also declares population. The pipeline reads the action_taken
+    filter from the guard's qualified parse tree and compares the two:
+    - If they disagree, the status is population_mismatch.
+    - If there is no filter, "all" is the only declaration that passes.
+    - If the filter is too complex to read (anything other than = or IN in the
+      WHERE clause on applications), the status is population_unverified.
+
+    The population read from the SQL, not the model's declaration, is what later
+    becomes the "originated loans only" caveat. It also closes the item listed
+    under "Not yet done" in sql-guard.md.
+
+  Statuses
+
+  answered, clarification, refused, sql_rejected (guard category),
+  population_mismatch, population_unverified, execution_failed (timeout or
+  execution error), model_error (API error, safety refusal, max_tokens, or JSON
+  that doesn't match the schema).
+
+  Model settings
+
+  - claude-sonnet-5-5, non-streaming, max_tokens=16000, adaptive thinking.
+  - Effort medium to start, configurable; to be tuned during the evaluation.
+  - The system prompt is cached.
+  - Sonnet 5.5 rejects any non-default temperature, so replies vary from run to
+    run. The evaluation should run each question more than once.
+
+  Request record
+
+  One JSONL line per request, written to data/logs/requests.jsonl (already
+  gitignored). Fields:
+  - local id and timestamp
+  - question
+  - model, effort and prompt hash
+  - Anthropic request id and latency
+  - token usage, including cache reads and writes
+  - stop reason and raw reply text
+  - parsed kind and SQL
+  - declared and derived population
+  - guard category and message
+  - row count, truncated flag and execution time
+  - final status
+
+  Result rows are left out to keep the log small; the eval compares results
+  itself.
+
+  Fake model
+
+  FakeModel returns canned raw text, so the real parsing and validation code
+  still runs. It can be scripted per question, and it can simulate bad JSON, an
+  API error, a safety refusal or max_tokens. It also records how many times it
+  was called, so tests can check there is exactly one call. The tests still need
+  data/hmda.duckdb, like the guard tests.
+
+  The planned tests:
+  - The two baseline SQL queries go through the pipeline and match the reference
+    values.
+  - Guard rejections, clarifications and refusals are handled.
+  - Each population check outcome (match, mismatch, unverified) is covered.
+  - There is no second call after a failure.
+  - The schema file and the live schema match.
+
+  New dependencies
+
+  - anthropic, pinned to the current release.
+  - python-dotenv, for .env.
+  - .env.example, which decisions.md already promises.
+
+  Not in this step
+
+  FastAPI, UI, plain-language answer text, caveat wording, retries, the
+  evaluation question set.
+
+  Decisions for you
+
+  1. Population check strictness: should a filter the pipeline can't read fail
+     the request, as proposed? Or should it be flagged and the request allowed
+     to run?
+  2. Effort: start at medium, or Sonnet's default high?
+  3. python-dotenv: OK to add, or should I read .env with a few lines of code
+     instead?
+
+  Once you've answered those and the two context files exist, even as rough
+  drafts, I'll implement it. The prompt test will fail until schema.toml covers
+  every column.
+
+❯ lets start with medium effort and use python-dotenv. reject queries whose
+  population cannot be verified. keep that check limited to clearly supported
+  filter shapes. important:: don’t infer the population just because an
+  action_taken condition appears somewhere
+
+  describe applications as source records, including purchased loans. use the
+  prepared denial_reasons table in the prompt.
+
+  the rest is reasonable to me. show me a small starter template for 2 context
+  files so that i can draft their descriptions and rules before implementation
+
+⏺ I'll check how the build derives denial_reasons and the status column so the
+  template describes them accurately.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The build confirms denial_reasons has one row per real reason (codes 1–9, with
+  10/1111 removed), spanning 39,692 denied and 101 preapproval-denied rows plus
+  18,527 purchased-loan records—so no fixed population exists on its own. I'll
+  now write both templates in their designated location.
+
+⏺ Write(backend/context/schema.toml)
+  ⎿  Wrote 75 lines to backend/context/schema.toml
+       1 # Table and column descriptions for the model prompt.
+         ere.
+       3 # A test checks that every table and column below exists, and th
+       4 # Optional per column: labels = "<label table>" names the table
+       5
+       6 [tables.applications]
+       8 One row per source record in the 2024 public HMDA LAR for Los An
+         geles and Santa Barbara counties.
+          loans, so this is not a table of
+         43 identical rows.
+     … +77 lines (ctrl+o to expand)
+
+⏺ Write(backend/context/domain_rules.md)
+  ⎿  Wrote 35 lines to backend/context/domain_rules.md
+       1 # Domain rules
+       2
+         tten. Keep it to rules the model
+       4 must follow. Do not use evaluation questions as examples. -->
+       5
+       7
+       8 <!-- The SQL must always state its population: an action_taken f
+         ilter in the WHERE clause of the
+         iteral codes). With no filter, the
+      10 reply must declare population "all". -->
+     … +33 lines (ctrl+o to expand)
+
+⏺ I've written both starter templates for you to fill in. Nothing else is
+  implemented, and nothing is committed.
+
+  - schema.toml (backend/context/schema.toml) has every table and column with a
+    TODO description:
+    - applications is described as source records, including preapproval
+      requests and purchased loans.
+    - denial_reasons is described as the prepared table: real reasons 1–9 only,
+      with codes 10 and 1111 removed.
+    - The optional labels = "..." key names the label table to join.
+  - domain_rules.md (backend/context/domain_rules.md) has five sections: default
+    populations, metric definitions, when to clarify, when to refuse, and SQL
+    conventions. Its TODOs carry the current baseline defaults.
+
+  One choice to make while you draft: real denial reasons appear on 39,692
+  denied applications (action_taken = 3) and 101 denied preapproval requests
+  (action_taken = 7). The baseline counts only 3, so decide whether 7 belongs in
+  the "denial reasons" default.
+
+  How strict the population check will be
+
+  The check reads the population only from filter shapes it clearly supports.
+  Seeing action_taken somewhere in the SQL is never enough.
+
+  Accepted:
+  - Filtered: each reference to applications sits in a SELECT whose WHERE
+    contains an AND condition on that table's action_taken, either = <integer>
+    or IN (<integers>). The population is that set of codes.
+  - Unfiltered: action_taken appears nowhere, and the model declared "all".
+
+  Rejected as population_unverified:
+  - action_taken used anywhere else: under OR or NOT, in CASE, FILTER, HAVING, a
+    JOIN ... ON clause, an outer query filtering a CTE's column, or a subquery.
+  - Two references to applications with different populations.
+  - denial_reasons queried without joining applications, because its rows mix
+    codes 3 and 7.
+
+  Rejected as population_mismatch:
+  - The population read from the SQL differs from the one the model declared.
+
+  This rejects rates such as "denial rate", which put different populations in
+  the numerator and the denominator. I'd keep that for now and add rates later
+  as defined metrics.
+
+  Once your drafts are in, I'll implement the rest as agreed: medium effort,
+  python-dotenv, one call, no retries.
+
+❯ i filled schema.toml and domain_rules.md. review them against database schema
+  and proposed pipeline before coding. in particular, can one query return
+  both denial-reason counts and missing-reason totals without losing records or
+  conflicting with the population check? explain any issues
+
+⏺ I'll run the candidate query shapes through the guard against the real
+  database, so the review rests on results rather than reasoning alone.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The guard rejects AND. That's a bug in the existing guard, not in your files.
+  Next I'll check which other operators sqlglot treats as functions.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I found the guard was blocking AND, OR, and EXISTS since sqlglot treats them
+  as functions, which the guard tests never covered. I'll patch the allowlist in
+  memory to see what the combined queries would return.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Review of schema.toml and domain_rules.md
+
+  Short answer: yes, one query can return the denial-reason counts and the
+  missing-reason totals without losing records, and it passes the population
+  check. But it doesn't run today, because the existing SQL guard rejects AND
+  and OR. That is a guard bug, not a problem in your files, and it has to be
+  fixed before the LLM work.
+
+  1. The guard rejects AND and OR
+
+  sqlglot classes And, Or and Exists as functions, and none of them are in
+  ALLOWED_FUNCTIONS. So:
+
+  WHERE action_taken = 1 AND loan_type = 1  →  function_not_allowed: function
+  AND is not allowed
+
+  The guard tests and the two baseline queries never use AND, which is why this
+  went unnoticed. It also contradicts your rule "Combine other filters with
+  AND", so almost every query with two filters would fail. The fix is to add AND
+  and OR to the allowlist, with tests. EXISTS can stay blocked. OR doesn't
+  weaken the population check, because action_taken under OR is still rejected.
+
+  2. Can one query return both? Yes, if every denied record is accounted for
+
+  I patched the allowlist in memory only and ran the candidate queries against
+  the database. For action_taken = 3:
+
+  ┌────────────────────────────────────┬─────────┐
+  │                                    │ Records │
+  ├────────────────────────────────────┼─────────┤
+  │ Denied records                     │ 39,848  │
+  ├────────────────────────────────────┼─────────┤
+  │ With ≥1 reason (in denial_reasons) │ 39,692  │
+  ├────────────────────────────────────┼─────────┤
+  │ Status exempt                      │ 156     │
+  ├────────────────────────────────────┼─────────┤
+  │ Status not_applicable / blank      │ 0 / 0   │
+  ├────────────────────────────────────┼─────────┤
+  │ Reason rows (overlapping)          │ 48,755  │
+  └────────────────────────────────────┴─────────┘
+
+  So 39,692 + 156 = 39,848, and no records are lost. These are the issues I
+  found with the possible query shapes:
+
+  - An inner join alone loses records. Joining denial_reasons to applications
+    silently drops the 156 exempt records. Your rule (count statuses from
+    applications) covers this.
+  - A UNION ALL of the two parts works and passes the check. One part counts
+    reasons (denial_reasons JOIN applications WHERE a.action_taken = 3). The
+    other counts statuses from applications WHERE a.action_taken = 3 AND
+    denial_reason_status <> 'reasons'. Both parts that read applications have
+    the same filter, so the population is verified. The rows need a row_type
+    column, and reason_code must be cast to text so the column types match the
+    status values.
+  - GROUP BY hides zero counts. In this population, not_applicable and blank
+    have no rows, so a grouped query doesn't return them. Your rule says to
+    report those counts, and a missing row is not the same as a reported 0. I
+    don't want the answer step to fill in zeros by guessing.
+    - One query shape that returns explicit zeros puts a.action_taken = 3 inside
+      a LEFT JOIN ... ON. The population check rejects that, as it should: the
+      filter is a correct value there, but it is in a position we deliberately
+      don't parse.
+    - What passes is one aggregate per status without GROUP BY (... WHERE
+      a.action_taken = 3 AND a.denial_reason_status = 'blank'). An aggregate
+      with no GROUP BY always returns one row, even when the count is 0.
+  - Without a total row, the overlap can't be checked. The reason counts sum to
+    48,755, more than the 39,848 denied records. A total row (count(*) over the
+    population) lets the reader check the numbers add up. It also tells the
+    later answer step never to sum the reason rows.
+  - The single-scan LEFT JOIN version also works but is weaker. It starts from
+    applications, left-joins the reasons and counts count(DISTINCT a.row_id).
+    But it ranks "exempt" among the reasons by count, it still drops zero
+    categories, and any WHERE condition on d.* quietly turns it back into an
+    inner join. I'd steer the model to UNION ALL.
+
+  Suggested rule to replace lines 26–28 in domain_rules.md
+  (backend/context/domain_rules.md):
+
+  ▎ For denial reasons, return one result with a row_type column: 'reason' rows
+  ▎ (one per reason code), one 'no_reason_status' row each for exempt,
+  ▎ not_applicable and blank (a row even when the count is 0), and one 'total'
+  ▎ row with the number of records in the population. Combine the parts with
+  ▎ UNION ALL; every SELECT that reads applications needs the same action_taken
+  ▎ filter in its own WHERE. Never add up the reason rows.
+
+  3. Your rules contradict my population check for label joins and grouping
+
+  I need to correct my own spec here. Your rule (line 62) says to join label
+  tables, which for outcomes means JOIN action_taken_labels l ON l.code =
+  a.action_taken. My spec rejected any action_taken in JOIN ... ON, and it only
+  verified "all" when action_taken appeared nowhere. So "records by outcome"
+  would always fail.
+
+  Revised rule:
+  - The population comes only from conditions combined with AND in each
+    applications scan's own WHERE, of the form = <integer> or IN (<integers>).
+    If there are two such conditions on one scan, the query is rejected, not
+    intersected.
+  - Allowed, but never treated as a filter:
+    - action_taken as a plain column in SELECT, GROUP BY or ORDER BY.
+    - The exact label join action_taken_labels.code =
+      <applications>.action_taken.
+  - Any other use (OR, NOT, CASE, FILTER, HAVING, other ON conditions,
+    subqueries, an outer query filtering a CTE's column) →
+    population_unverified.
+
+  Lines 66–67 of your rules should then say "do not put population filters
+  inside … JOIN conditions; joining action_taken_labels on code is fine." Line
+  63 should say "every SELECT that reads applications".
+
+  4. Smaller points
+
+  - Refusal categories. Your refusal rules need more categories than I proposed.
+    The reply's reason field would become: unknown_field, outside_coverage,
+    unsupported_calculation (rates and percentages), out_of_scope (external
+    data, predictions, causal claims, discrimination) and unsafe_request.
+  - "Applications" vs the table name. Line 10 defines "applications" as codes
+    1–5, but the table is called applications and holds every record type. Add
+    one sentence to the applications table description in schema.toml
+    (backend/context/schema.toml): "In questions, 'applications' means
+    action_taken 1–5; see the domain rules."
+  - The rates refusal has a cost. "What share of denials cite DTI" will be
+    refused. That matches your current scope, so the evaluation set should
+    include it as an expected refusal.
+  - The rest checks out against the database. I compared the table and column
+    names, code ranges, denial_reasons facts (codes 1–9, action codes 3 and 7,
+    unique (row_id, reason_code)) and label tables: all correct. The loan-amount
+    rule (mean, median, count over originated loans) matches the baseline.
+
+  Before the LLM code
+
+  1. Add AND and OR to the guard allowlist, with tests.
+  2. Apply the revised population-check rule in the pipeline design.
+  3. Apply your wording changes from sections 2 and 3, if you agree with them.
+
+  I haven't changed any project files. Do you want me to make the guard fix
+  first, as its own commit?
+
+❯ yep, fix AND/OR handling first and add regression tests, including
+  action_taken = 1 AND loan_type = 1. keep population-filter restrictions
+  separate from general boolean operators. run the suite and i’ll review
+
+  the update the population-check proposal to allow outcome grouping and label
+  joins. do not yet implement LLM
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+⏺ Update(backend/sql_guard.py)
+  ⎿  Added 3 lines
+      63      "STDDEV", "STDDEV_SAMP", "STDDEV_POP", "VARIANCE", "VARIANC
+          E_POP",
+      64      # window functions
+      65      "ROW_NUMBER", "RANK", "DENSE_RANK", "PERCENT_RANK", "CUME_D
+          IST", "NTILE", "LAG", "LEAD",
+      66 +    # boolean operators: sqlglot models AND/OR as functions, so
+         + they must be listed here.                                     
+      67 +    # Population rules (where action_taken filters may appear) 
+         +are a separate pipeline check.                                 
+      68 +    "AND", "OR",                                               
+      69      # conditionals, casts and arithmetic
+      70      "CASE", "IF", "COALESCE", "NULLIF", "CAST", "TRY_CAST", "RO
+          UND", "ABS", "FLOOR", "CEIL",
+      71      "GREATEST", "LEAST",
+
+⏺ Update(tests/test_sql_guard.py)
+  ⎿  Added 41 lines
+      200      "SELECT read_blob('x')",
+      201      "SELECT unnest([1, 2])",
+      202      "SELECT getenv('HOME')",
+      203 +    "SELECT xor(1, 0)",                                       
+      204 +    "SELECT 1 WHERE EXISTS (SELECT 1 FROM applications)",  # E
+          +XISTS is not allowlisted                                      
+      205  ])
+      206  def test_rejects_functions_not_on_allowlist(guard, sql):
+      207      assert rejected(guard, sql).category == "function_not_allo
+           wed"
+      208  
+      209  
+      210 +# --- Boolean operators (regression: sqlglot models AND/OR as 
+          +functions) -----------------------                            
+      211 +                                                              
+      212 +def test_and_filter_matches_reference(guard, reference):      
+      213 +    result = guard.validate_and_run(                          
+      214 +        "SELECT count(*) FROM applications WHERE action_taken 
+          += 1 AND loan_type = 1")                                       
+      215 +    assert result.rows == [(reference["amounts"]["1"]["count"]
+          +,)]                                                           
+      216 +                                                              
+      217 +                                                              
+      218 +def test_or_filter_matches_reference(guard, reference):       
+      219 +    result = guard.validate_and_run(                          
+      220 +        "SELECT count(*) FROM applications WHERE action_taken 
+          += 1 AND (loan_type = 2 OR loan_type = 3)")                    
+      221 +    expected = reference["amounts"]["2"]["count"] + reference[
+          +"amounts"]["3"]["count"]                                      
+      222 +    assert result.rows == [(expected,)]                       
+      223 +                                                              
+      224 +                                                              
+      225 +@pytest.mark.parametrize("sql", [                             
+      226 +    "SELECT count(*) FROM applications WHERE loan_type = 1 OR 
+          +loan_type = 2",                                               
+      227 +    "SELECT count(*) FROM applications WHERE NOT (loan_type = 
+          +1 AND county_code = '06037')",                                
+      228 +    "SELECT loan_type, count(*) FROM applications GROUP BY loa
+          +n_type HAVING count(*) > 10 AND min(loan_amount) > 0",        
+      229 +    "SELECT count(*) FROM applications a JOIN loan_type_labels
+          + l ON l.code = a.loan_type AND l.code < 3",                   
+      230 +    "SELECT sum(CASE WHEN loan_type = 1 AND county_code = '060
+          +83' THEN 1 ELSE 0 END) FROM applications",                    
+      231 +    "SELECT count(*) FROM applications WHERE loan_amount BETWE
+          +EN 100000 AND 200000",                                        
+      232 +])                                                            
+      233 +def test_accepts_boolean_operators(guard, sql):               
+      234 +    guard.validate_and_run(sql)                               
+      235 +                                                              
+      236 +                                                              
+      237 +@pytest.mark.parametrize("sql, category", [                   
+      238 +    ("SELECT count(*) FROM applications WHERE action_taken = 1
+          + AND md5('x') = 'y'", "function_not_allowed"),                
+      239 +    ("SELECT count(*) FROM applications WHERE loan_type = 1 OR
+          + current_setting('threads') = '4'",                           
+      240 +     "function_not_allowed"),                                 
+      241 +    ("SELECT count(*) FROM applications WHERE action_taken = 1
+          + AND loan_type IN (SELECT * FROM read_csv('x.csv'))",         
+      242 +     "table_function"),                                       
+      243 +    ("SELECT count(*) FROM applications WHERE action_taken = 1
+          + AND credit_score > 700", "unknown_column"),                  
+      244 +])                                                            
+      245 +def test_boolean_operators_do_not_bypass_other_checks(guard, s
+          +ql, category):                                                
+      246 +    assert rejected(guard, sql).category == category          
+      247 +                                                              
+      248 +                                                              
+      249  def test_unknown_column_gives_helpful_message(guard):
+      250      error = rejected(guard, "SELECT loan_amt FROM applications
+           ")
+      251      assert error.category == "unknown_column"
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ xor(1, 0) gets through. Next I'll see how sqlglot parses it.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ sqlglot reads DuckDB's xor() as a bitwise operator, like +, not as a function
+  call. It's harmless, so my test case was wrong, not the guard. I'll remove
+  that case.
+
+⏺ Update(tests/test_sql_guard.py)
+  ⎿  Removed 1 line
+      200      "SELECT read_blob('x')",
+      201      "SELECT unnest([1, 2])",
+      202      "SELECT getenv('HOME')",
+      203 -    "SELECT xor(1, 0)",                                       
+      203      "SELECT 1 WHERE EXISTS (SELECT 1 FROM applications)",  # E
+           XISTS is not allowlisted
+      204  ])
+      205  def test_rejects_functions_not_on_allowlist(guard, sql):
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Next I'll update the guard doc so it mentions boolean operators.
+⏺ Update(docs/sql-guard.md)
+  ⎿  Added 4 lines, removed 1 line
+      52  7. **Only allowlisted functions** (`function_not_allowed`). The
+           list in `ALLOWED_FUNCTIONS` covers
+      53     aggregates, window functions, conditionals, casts, rounding 
+          and a few text functions. Anything
+      54     else is rejected, even if it is harmless (for example `md5`)
+          : a function is not assumed safe
+      55 -   just because it is not known to be dangerous. Extend the lis
+         -t deliberately.                                                
+      55 +   just because it is not known to be dangerous. Extend the lis
+         +t deliberately. sqlglot models                                 
+      56 +   the boolean operators `AND` and `OR` as functions, so they a
+         +re on the list too; `EXISTS` is                                
+      57 +   not. Where `action_taken` filters may appear is a separate c
+         +heck in the question pipeline,                                 
+      58 +   not part of the guard.                                      
+      59  8. **Every column exists** (`unknown_column`), checked with sql
+          glot's qualifier against the live
+      60     schema. The message names the missing column, so the model c
+          an correct it.
+      61  
+
+⏺ AND/OR fix
+
+  The guard now accepts AND and OR. All 126 tests pass (113 before, 13 new), and
+  eval/compare_sql_to_reference.py still matches the reference values. Nothing
+  is committed yet, so you can review first.
+
+  Changes:
+  - sql_guard.py (backend/sql_guard.py#L64-L66): added AND and OR to the
+    function allowlist. sqlglot treats them as functions, which is why the guard
+    was rejecting them. A comment there notes that where action_taken filters
+    may appear is a separate pipeline check, not part of the guard.
+  - sql-guard.md (docs/sql-guard.md): the allowlist section now says the same,
+    and notes that EXISTS is still blocked.
+  - test_sql_guard.py (tests/test_sql_guard.py#L206-L246) gained these tests:
+    - action_taken = 1 AND loan_type = 1, checked against the conventional
+      originated-loan count computed independently from the CSV.
+    - action_taken = 1 AND (loan_type = 2 OR loan_type = 3), checked against FHA
+      + VA from the same reference.
+    - AND/OR/NOT accepted in WHERE, HAVING, JOIN ... ON, CASE and BETWEEN.
+    - Combining with AND/OR doesn't get past the other checks: a disallowed
+      function, a table function or an unknown column is still rejected with the
+      right category.
+    - EXISTS is still rejected, so that decision is pinned by a test.
+
+  My first draft also expected xor(1, 0) to be rejected. It passes, because
+  sqlglot reads DuckDB's xor() as a bitwise operator like +, not as a function.
+  That's harmless, so I dropped the case.
+
+  Population check, revised (not implemented)
+
+  The check runs in the pipeline on the guard's qualified parse tree, after the
+  guard accepts the query. If it can't read the population with certainty, it
+  rejects the query.
+
+  1. Where the population comes from. For every reference to applications (a CTE
+  name doesn't count), the check looks only at the WHERE of the SELECT whose
+  FROM/JOIN contains that table:
+  - It splits the WHERE into its top-level AND parts.
+  - A part sets the population only if it is <that table's>.action_taken =
+    <integer> or IN (<integers>), with codes from 1 to 8.
+  - No such part means that reference covers all records. One part gives that
+    set of codes. Two or more parts → unverified.
+
+  2. Allowed uses of action_taken that are not filters:
+  - A plain column in SELECT (an alias is OK), GROUP BY or ORDER BY.
+  - A join ON clause that is exactly action_taken_labels.code =
+    <x>.action_taken, in either order, with nothing else in that ON.
+
+  3. Columns passed through a CTE or subquery. A column that a CTE or subquery
+  passes up from action_taken, under any alias and including through *, follows
+  the same rules as step 2 in the outer query: it may be grouped, ordered,
+  selected or label-joined, never filtered.
+
+  4. Everything else is population_unverified. That includes OR, NOT, CASE,
+  FILTER, HAVING, a comparison in SELECT, other ON conditions and outer filters
+  on passed-through columns. The error message says which rule failed.
+
+  5. One population per query. All references to applications must give the same
+  population, which becomes the query's population. Different populations →
+  unverified. A query that reads denial_reasons without joining applications →
+  unverified. A query that reads only label tables has no population and must
+  declare "none".
+
+  6. Compare with the model's declaration. The model declares a list of codes,
+  "all" or "none". If that differs from the population read in step 5 →
+  population_mismatch. The population read from the SQL, with its labels, is
+  what later becomes the caveat.
+
+  ┌────────────────────────────────────────────┬────────────────────────────┐
+  │                Query shape                 │           Result           │
+  ├────────────────────────────────────────────┼────────────────────────────┤
+  │ Records by outcome: GROUP BY               │ all ✓                      │
+  │ a.action_taken, label join, no filter      │                            │
+  ├────────────────────────────────────────────┼────────────────────────────┤
+  │ WHERE a.action_taken IN (3, 7) GROUP BY    │ {3, 7} ✓                   │
+  │ a.action_taken + label join                │                            │
+  ├────────────────────────────────────────────┼────────────────────────────┤
+  │ Combined denial query (UNION ALL, each     │ {3} ✓                      │
+  │ part WHERE a.action_taken = 3)             │                            │
+  ├────────────────────────────────────────────┼────────────────────────────┤
+  │ WITH o AS (SELECT … FROM applications      │ {1} ✓                      │
+  │ WHERE action_taken = 1), outer GROUP BY    │                            │
+  ├────────────────────────────────────────────┼────────────────────────────┤
+  │ WHERE action_taken = 1 OR loan_type = 2    │ unverified                 │
+  ├────────────────────────────────────────────┼────────────────────────────┤
+  │ ON l.code = a.action_taken AND             │ unverified                 │
+  │ a.action_taken = 3                         │                            │
+  ├────────────────────────────────────────────┼────────────────────────────┤
+  │ CTE without a filter, outer WHERE          │ unverified                 │
+  │ o.action_taken = 1                         │                            │
+  ├────────────────────────────────────────────┼────────────────────────────┤
+  │ sum(CASE WHEN action_taken = 3 …) (a rate) │ unverified                 │
+  ├────────────────────────────────────────────┼────────────────────────────┤
+  │ WHERE row_id IN (SELECT row_id FROM        │ unverified (outer          │
+  │ applications WHERE action_taken = 3)       │ reference is all, inner is │
+  │                                            │  {3})                      │
+  ├────────────────────────────────────────────┼────────────────────────────┤
+  │ SELECT a.action_taken = 1 AS originated    │ unverified                 │
+  ├────────────────────────────────────────────┼────────────────────────────┤
+  │ WHERE action_taken = 9, or = 1 AND IN (1,  │ unverified                 │
+  │ 3)                                         │                            │
+  ├────────────────────────────────────────────┼────────────────────────────┤
+  │ denial_reasons alone                       │ unverified                 │
+  └────────────────────────────────────────────┴────────────────────────────┘
+
+  Wording changes for domain_rules.md (backend/context/domain_rules.md), to
+  match the check:
+  - Line 63: "every SELECT that reads applications".
+  - Lines 66–67: say the restriction is on population filters, and that grouping
+    by action_taken and the exact action_taken_labels join are allowed.
+  - Add "none" to the declaration rule.
+  - The combined denial-result rule from my last review (row_type, zero rows, a
+    total row).
+
+  Those are your files, so I've left them as they are.
+
+❯ <ide_opened_file>The user opened the file
+  /Users/azizzeynalli/hmda-text-to-sql/.env in the IDE. This may or may not be
+  related to the current task.</ide_opened_file>
+
+❯ apply agreed context updates and implement the sonnet pipeline. one call, no
+  retries, structured SQL/clarification/refusal responses, existing guard,
+  narrow population checks, logging, and fake-model tests. combine denial
+  counts and reporting-status totals in one query. for now no UI, and no
+  fastapi. use claude-sonnet-5-5 as the model. load api key from the root .env
+  without displaying or logging it. and also add .env.example with placeholder.
+
+  run all tests, then try both assignment examples once through real model.
+  show SQL, guard outcomes, and rows. and compare results against our reference
+  checks. if live API call fails - report the error and stop live testing
+  without fallbacks
+
+⏺ I'll start with the dependencies: check the current versions of anthropic and
+  python-dotenv, and confirm .env exists without reading it.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+⏺ Both packages are installed (anthropic 1.15.0, python-dotenv 1.2.4). Next I'll
+  read how the reference checks are structured, since the tests and the live
+  comparison will use them.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Next, the agreed context updates to the two files you drafted.
+
+⏺ Update(backend/context/domain_rules.md)
+  ⎿  Added 9 lines, removed 3 lines
+      23  - One record may cite several reasons, so the counts overlap.
+      24  - Exempt, not-applicable, and blank values are not reasons.
+      25    They do not mean there was no reason for denial.
+      26 -- Also report counts of records with exempt, not-applicable, or
+         - blank                                                         
+      27 -  reasons in the selected population. Calculate these from appl
+         -ications,                                                      
+      28 -  since those records are absent from denial_reasons.          
+      26 +- Return denial reasons and reporting-status totals in one resu
+         +lt with                                                        
+      27 +  a row_type column, combining the parts with UNION ALL:       
+      28 +  - 'reason': one row per reason code, counting distinct record
+         +s from                                                         
+      29 +    denial_reasons joined to applications.                     
+      30 +  - 'no_reason_status': one row each for exempt, not_applicable
+         +, and                                                          
+      31 +    blank, counted from applications, since those records are a
+         +bsent                                                          
+      32 +    from denial_reasons. Return a row even when the count is 0.
+      33 +  - 'total': one row with the number of records in the populati
+         +on.                                                            
+      34 +- Never add up the reason rows; they overlap.                  
+      35  - Do not hardcode numerical results.
+      36  - Return counts only for denial reasons. Rates and percentages 
+          are
+      37    unsupported in this version.
+
+⏺ Update(backend/context/domain_rules.md)
+  ⎿  Added 8 lines, removed 4 lines
+      66    allowed by the guard.
+      67  - Use plain table names without schema prefixes.
+      68  - Join label tables when displaying code meanings.
+      69 -- Put action_taken filters directly in the WHERE clause of the 
+      70 -  SELECT that reads applications.                              
+      69 +- Put action_taken filters directly in the WHERE clause of ever
+         +y                                                              
+      70 +  SELECT that reads applications. Every such SELECT needs the s
+         +ame filter.                                                    
+      71  - Use = or IN with literal action codes. Combine other filters 
+          with AND.
+      72  - Do not put population filters inside OR, NOT, CASE, aggregate
+           FILTER,
+      73 -  JOIN conditions, or outer queries over CTEs.                 
+      73 +  HAVING, JOIN conditions, subqueries, or outer queries over CT
+         +Es.                                                            
+      74 +  Grouping, selecting, or ordering by action_taken is fine, and
+         + so is                                                         
+      75 +  the exact join action_taken_labels.code = applications.action
+         +_taken.                                                        
+      76 +- Join denial_reasons to applications in the same SELECT, on ro
+         +w_id.                                                          
+      77  - Declare the same population in the response. Use "all" only w
+          hen
+      75 -  there is no action_taken filter.                             
+      78 +  there is no action_taken filter, and "none" when the query re
+         +ads only                                                       
+      79 +  label tables.                                                
+      80  - Avoid joins that repeat records and distort counts or average
+          s.
+      81  - Use ORDER BY when the requested order matters.
+      82  - Do not write numerical findings yourself. The database suppli
+          es
+
+⏺ Update(backend/context/schema.toml)
+  ⎿  Added 2 lines, removed 1 line
+       8  and Santa Barbara counties. Includes applications, preapproval 
+          requests,
+       9  and purchased loans. All 208,881 rows are retained, including 3
+          43 additional
+      10  copies of identical rows. A record is not necessarily a unique 
+          borrower
+      11 -or a unique underlying loan.                                   
+      11 +or a unique underlying loan. The table name is historical: in q
+         +uestions,                                                      
+      12 +"applications" means action_taken 1-5 (see the domain rules).  
+      13  """
+      14  
+      15  [tables.applications.columns.row_id]
+
+⏺ Next, the population check, the most delicate part. First I'll inspect how
+  sqlglot's scope API represents CTEs, unions and qualified columns.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The prototype shows what the check needs: selected_sources (the tables
+  actually in FROM/JOIN), CTE outputs as child scopes, and union branches. Next
+  I'll write the population module.
+
+⏺ Write(backend/population.py)
+  ⎿  Wrote 243 lines to backend/population.py
+       1 """Derive the population (the action_taken codes) a validated qu
+       2
+       3 The check is deliberately narrow and fails closed. It runs on th
+       4 SqlGuard.validate, after the guard has accepted the query. A que
+       5 these filters:
+       6
+         M/JOIN, not a CTE name), the
+       8   population is read from that SELECT's own WHERE: its top-level
+       9   <that table>.action_taken = <integer> or IN (<integers>), with
+      10   all records; two or more mean the population is unverified.
+     … +296 lines (ctrl+o to expand)
+
+⏺ Now the population tests: accepted shapes with their expected populations, and
+  rejected shapes.
+
+⏺ Write(tests/test_population.py)
+  ⎿  Wrote 122 lines to tests/test_population.py
+       1 """Tests for backend/population.py. Need data/hmda.duckdb (scrip
+         ts/build_db.py) for qualification."""
+       2 from pathlib import Path
+       4 import pytest
+       5
+       6 from population import ALL, NONE, Population, PopulationError, c
+         heck_declared, derive_population
+       8
+       9 ROOT = Path(__file__).resolve().parent.parent
+      10 DB_PATH = ROOT / "data" / "hmda.duckdb"
+     … +161 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Found two issues: my sqlglot version names union scopes differently, and more
+  critically, a filter like WHERE l.code = 3 on the joined label table leaks
+  population filtering past action_taken. I'll check the attribute name and
+  update the logic to treat every column of action_taken_labels as
+  outcome-derived.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+⏺ It's set_operation_scopes. Next I'll apply both fixes.
+
+⏺ Update(backend/population.py)
+  ⎿  Added 1 line, removed 1 line
+      81                      for projection in scope.expression.expressi
+          ons
+      82                  ]
+      83              else:  # UNION / INTERSECT / EXCEPT: outputs are po
+          sitional, named by the left side
+      84 -                left, right = (self.output_flags(s) for s in sc
+         -ope.union_scopes)                                              
+      84 +                left, right = (self.output_flags(s) for s in sc
+         +ope.set_operation_scopes)                                      
+      85                  flags = [(name, l_flag or r_flag) for (name, l_
+          flag), (_, r_flag) in zip(left, right)]
+      86              self._outputs[key] = flags
+      87          return self._outputs[key]
+
+⏺ Update(backend/population.py)
+  ⎿  Added 4 lines, removed 1 line
+      87          return self._outputs[key]
+      88  
+      89      def is_outcome(self, scope, column):
+      90 -        """True if the column is applications.action_taken or a
+         - column passed up from it."""                                  
+      90 +        """True if the column is applications.action_taken, any
+         + action_taken_labels column (filtering                         
+      91 +        those filters the outcome too), or a column passed up f
+         +rom one of them."""                                            
+      92          source = _source(scope, column)
+      93          if isinstance(source, exp.Table):
+      94 +            if source.name.lower() == OUTCOME_LABELS_TABLE:    
+      95 +                return True                                    
+      96              return source.name.lower() == RECORDS_TABLE and col
+          umn.name.lower() == OUTCOME_COLUMN
+      97          if isinstance(source, Scope):
+      98              return any(name == column.name and flag for name, f
+          lag in self.output_flags(source))
+
+⏺ Update(backend/population.py)
+  ⎿  Added 25 lines, removed 6 lines
+      142      return column.table, column, tuple(sorted(set(codes)))
+      143  
+      144  
+      145 -def _is_label_join(scope, column):                            
+      145 +def _is_label_code(scope, column):                            
+      146 +    source = _source(scope, column)                           
+      147 +    return (isinstance(source, exp.Table) and source.name.lowe
+          +r() == OUTCOME_LABELS_TABLE                                   
+      148 +            and column.name.lower() == "code")                
+      149 +                                                              
+      150 +                                                              
+      151 +def _is_label_join(analysis, scope, column):                  
+      152 +    """True if column is one side of a whole ON clause action_
+          +taken_labels.code = <outcome column>."""                      
+      153      condition = column.parent
+      154      if not (isinstance(condition, exp.EQ) and isinstance(condi
+           tion.parent, exp.Join)
+      155              and condition.arg_key == "on"):
+      156          return False
+      150 -    other = condition.right if condition.left is column else c
+          -ondition.left                                                 
+      151 -    if not isinstance(other, exp.Column) or other.name.lower()
+          - != "code":                                                   
+      157 +    left, right = condition.left, condition.right             
+      158 +    if not (isinstance(left, exp.Column) and isinstance(right,
+          + exp.Column)):                                                
+      159          return False
+      153 -    source = _source(scope, other)                            
+      154 -    return isinstance(source, exp.Table) and source.name.lower
+          -() == OUTCOME_LABELS_TABLE                                    
+      160 +    for code, outcome in ((left, right), (right, left)):      
+      161 +        if (_is_label_code(scope, code) and not _is_label_code
+          +(scope, outcome)                                              
+      162 +                and _source(scope, outcome) is not _source(sco
+          +pe, code)                                                     
+      163 +                and analysis.is_outcome(scope, outcome)       
+      164 +                and not isinstance(_source(scope, outcome), ex
+          +p.Table) or                                                   
+      165 +                _is_label_code(scope, code) and _is_records_ou
+          +tcome(scope, outcome)):                                       
+      166 +            return True                                       
+      167 +    return False                                              
+      168  
+      169  
+      157 -def _allowed_position(scope, column):                         
+      170 +def _is_records_outcome(scope, column):                       
+      171 +    source = _source(scope, column)                           
+      172 +    return (isinstance(source, exp.Table) and source.name.lowe
+          +r() == RECORDS_TABLE                                          
+      173 +            and column.name.lower() == OUTCOME_COLUMN)        
+      174 +                                                              
+      175 +                                                              
+      176 +def _allowed_position(analysis, scope, column):               
+      177      parent = column.parent
+      178      if isinstance(parent, exp.Alias) and parent.parent is scop
+           e.expression and parent.arg_key == "expressions":
+      179          return True
+
+⏺ That condition came out convoluted. I'll rewrite it plainly.
+
+⏺ Update(backend/population.py)
+  ⎿  Added 4 lines, removed 11 lines
+      158      if not (isinstance(left, exp.Column) and isinstance(right,
+            exp.Column)):
+      159          return False
+      160      for code, outcome in ((left, right), (right, left)):
+      161 -        if (_is_label_code(scope, code) and not _is_label_code
+          -(scope, outcome)                                              
+      162 -                and _source(scope, outcome) is not _source(sco
+          -pe, code)                                                     
+      163 -                and analysis.is_outcome(scope, outcome)       
+      164 -                and not isinstance(_source(scope, outcome), ex
+          -p.Table) or                                                   
+      165 -                _is_label_code(scope, code) and _is_records_ou
+          -tcome(scope, outcome)):                                       
+      161 +        outcome_source = _source(scope, outcome)              
+      162 +        from_labels_table = (isinstance(outcome_source, exp.Ta
+          +ble)                                                          
+      163 +                             and outcome_source.name.lower() =
+          += OUTCOME_LABELS_TABLE)                                       
+      164 +        if _is_label_code(scope, code) and not from_labels_tab
+          +le and analysis.is_outcome(scope, outcome):                   
+      165              return True
+      166      return False
+      167  
+      168  
+      170 -def _is_records_outcome(scope, column):                       
+      171 -    source = _source(scope, column)                           
+      172 -    return (isinstance(source, exp.Table) and source.name.lowe
+          -r() == RECORDS_TABLE                                          
+      173 -            and column.name.lower() == OUTCOME_COLUMN)        
+      174 -                                                              
+      175 -                                                              
+      169  def _allowed_position(analysis, scope, column):
+      170      parent = column.parent
+      171      if isinstance(parent, exp.Alias) and parent.parent is scop
+           e.expression and parent.arg_key == "expressions":
+
+⏺ Bash(sed -i '' 's/    return _is_label_join(scope, column)/    return
+      _is_label_join(analysis, scope, column)/; s/            if not
+      _allowed_position(scope, column)…)
+  ⎿  Updated backend/population.py (+2 -2)
+      176          return True
+      177      if isinstance(parent, exp.Ordered) and isinstance(parent.p
+           arent, exp.Order):
+      178          return True
+      179 -    return _is_label_join(scope, column)                      
+      179 +    return _is_label_join(analysis, scope, column)            
+      180  
+      181  
+      182  def _check_reasons_join(select, scope, reason_aliases, record_
+           aliases):
+     ...
+      236          for column in scope.columns:
+      237              if id(column) in filter_columns or not analysis.is
+           _outcome(scope, column):
+      238                  continue
+      239 -            if not _allowed_position(scope, column):          
+      239 +            if not _allowed_position(analysis, scope, column):
+      240                  context = column.parent.sql("duckdb") if colum
+           n.parent else column.sql("duckdb")
+      241                  raise _unverified(f"action_taken is used where
+            the population cannot be verified: {context}")
+      242  
+
+⏺ I'll add rejection cases for label-table filtering, then rerun.
+⏺ Update(tests/test_population.py)
+  ⎿  Added 6 lines
+      79      "SELECT count(DISTINCT action_taken) FROM applications",
+      80      "SELECT count(*) FROM applications a JOIN action_taken_labe
+          ls l ON l.code = a.action_taken AND a.action_taken = 3",
+      81      "SELECT count(*) FROM applications a JOIN action_taken_labe
+          ls l ON l.code = a.action_taken WHERE l.code = 3",
+      82 +    "SELECT count(*) FROM applications a JOIN action_taken_labe
+         +ls l ON l.code = a.action_taken "                              
+      83 +    "WHERE l.label = 'Loan originated'",                       
+      84 +    "SELECT count(*) FROM applications a JOIN action_taken_labe
+         +ls l ON l.code = a.action_taken "                              
+      85 +    "AND l.label = 'Loan originated'",                         
+      86 +    "SELECT count(*) FROM applications a JOIN action_taken_labe
+         +ls l ON l.code = a.action_taken "                              
+      87 +    "GROUP BY l.label HAVING l.label = 'Loan originated'",     
+      88      "SELECT count(*) FROM applications a JOIN loan_type_labels 
+          l ON l.code = a.action_taken",
+      89      # filters over passed-through columns
+      90      "WITH o AS (SELECT action_taken, loan_amount FROM applicati
+          ons) SELECT avg(loan_amount) FROM o "
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ All 50 population tests pass. I'll reread the module once to make sure the
+  edits left it coherent.
+
+  Read 1 file (ctrl+o to expand)
+
+⏺ The module reads cleanly. Next, the reply schema and parser.
+
+⏺ Write(backend/reply.py)
+  ⎿  Wrote 153 lines to backend/reply.py
+       1 """The model's structured reply: one SQL query, one clarifying q
+         uestion, or a refusal.
+       3 REPLY_SCHEMA is sent to the API as the structured output format,
+          so a live reply always matches
+       4 it. parse_reply still checks everything, because the fake model
+       5 response) can return anything.
+       6 """
+       7 import json
+       9
+      10 from population import ALL, NONE, Population
+     … +173 lines (ctrl+o to expand)
+
+⏺ Next, the prompt builder. It checks your descriptions against the live schema
+  before building anything.
+
+⏺ Write(backend/prompt.py)
+  ⎿  Wrote 129 lines to backend/prompt.py
+       1 """Build the system prompt from the live schema, the hand-writte
+       2
+       3 - backend/context/schema.toml: table and column descriptions. Co
+       4   database, and the descriptions must cover exactly the live tab
+       5 - backend/context/domain_rules.md: inserted as written.
+       6 - The allowed function list comes from sql_guard.ALLOWED_FUNCTIO
+       7   cannot drift apart.
+       8
+         schema; every request record
+         t that produced them.
+     … +158 lines (ctrl+o to expand)
+
+⏺ Before writing the model client, I'll confirm which attributes the SDK's
+  exceptions and response objects expose in 1.15.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+⏺ Write(backend/model_client.py)
+  ⎿  Wrote 137 lines to backend/model_client.py
+       1 """Model clients: one call in, the raw reply text and request me
+       2
+         e reply schema as the structured
+       4 output format. Retries are off: the SDK's automatic retries are
+       5 refusal fallback to another model is configured, so every reques
+       6
+         y's .env file and passed straight
+       8 to the SDK client. It is never printed, logged or stored on the
+       9
+         rough the same parsing path.
+     … +159 lines (ctrl+o to expand)
+
+⏺ Update(backend/model_client.py)
+  ⎿  Added 1 line, removed 1 line
+      52      from dotenv import dotenv_values
+      53  
+      54      if not Path(env_path).is_file():
+      55 -        raise ModelError("missing_api_key", f"no .env file at t
+         -he repository root; copy .env.example to .env")                
+      55 +        raise ModelError("missing_api_key", "no .env file at th
+         +e repository root; copy .env.example to .env")                 
+      56      key = (dotenv_values(env_path).get("ANTHROPIC_API_KEY") or 
+          "").strip()
+      57      if not key:
+      58          raise ModelError("missing_api_key", "ANTHROPIC_API_KEY 
+          is not set in .env")
+
+⏺ Write(backend/request_log.py)
+  ⎿  Wrote 29 lines to backend/request_log.py
+       1 """Request records for evaluation: one JSON object per question,
+       2
+       3 Records hold the question, the model's raw reply, the SQL, each
+         check's outcome and result metadata
+         never hold the API key. The
+       5 default file is under data/, which is not committed.
+       7 import json
+       8 from pathlib import Path
+       9
+         a" / "logs" / "requests.jsonl"
+     … +25 lines (ctrl+o to expand)
+
+⏺ Next, the pipeline that ties these together.
+
+⏺ Write(backend/pipeline.py)
+  ⎿  Wrote 162 lines to backend/pipeline.py
+      1 """Question -> one model call -> structured reply -> guard -> pop
+      2
+      3 Framework-free: the future API and the evaluation both call answe
+      4 exactly one model call. Nothing is retried: a rejected query ends
+         the request with its status and
+      6
+      7 Every number a caller may show comes from PipelineResult.result (
+      8 reply contributes only the SQL, its declared population, assumpti
+        ons and explanation (which the
+        on or refusal message.
+     … +192 lines (ctrl+o to expand)
+
+⏺ Next, the CLI for live checks.
+
+⏺ Write(scripts/ask.py)
+  ⎿  Wrote 99 lines to scripts/ask.py
+       1 """Ask one question through the pipeline with the live model (on
+       2
+       3 Usage: .venv/bin/python scripts/ask.py "what is the average loan
+          amount by loan type" [--save PATH]
+       5 Prints the status, the model's reply, the SQL, the guard and pop
+         ulation outcomes, and the rows.
+          writes the full result, rows
+       7 included, as JSON (for comparing with the reference checks).
+       8 """
+      10 import json
+     … +117 lines (ctrl+o to expand)
+
+⏺ Bash(.venv/bin/python - <<'EOF'
+      from pathlib import Path…)
+  ⎿  Updated scripts/ask.py (+4 -4)
+       9  import argparse
+      10  import json
+      11  import sys
+      12 +from dataclasses import asdict                                 
+      13  from pathlib import Path
+      14  
+      15  ROOT = Path(__file__).resolve().parent.parent
+     ...
+      63          "id": result.id,
+      64          "question": result.question,
+      65          "status": result.status,
+      65 -        "reply": None if reply is None else {k: v for k, v in v
+         -ars(reply).items() if k != "population"}                       
+      66 -        | ({"population": vars(reply.population)} if hasattr(re
+         -ply, "population") else {}),                                   
+      67 -        "population": None if result.population is None else va
+         -rs(result.population),                                         
+      68 -        "error": None if result.error is None else vars(result.
+         -error),                                                        
+      66 +        "reply": None if reply is None else asdict(reply),     
+      67 +        "population": None if result.population is None else as
+         +dict(result.population),                                       
+      68 +        "error": None if result.error is None else asdict(resul
+         +t.error),                                                      
+      69          "columns": None if result.result is None else result.re
+          sult.columns,
+      70          "rows": None if result.result is None else [list(row) f
+          or row in result.result.rows],
+      71          "truncated": None if result.result is None else result.
+          result.truncated,
+
+⏺ Next, .env.example, the pinned requirements, and the tests: prompt, reply, and
+  pipeline with the fake model.
+
+⏺ Bash(printf '# Copy to .env (not committed) and set your own
+      key.\nANTHROPIC_API_KEY=your-api-key-here\n' > .env.example && cat >
+      requirements.txt <<'EOF'
+      duckdb==1.…)
+  ⎿  Created .env.example (+2 -0)
+      1 +# Copy to .env (not committed) and set your own key.            
+      2 +ANTHROPIC_API_KEY=your-api-key-here                             
+  ⎿  Updated requirements.txt (+2 -0)
+      1  duckdb==1.5.6
+      2  sqlglot==30.23.0
+      3 +anthropic==1.15.0                                               
+      4 +python-dotenv==1.2.4                                            
+      5  pytest==9.1.1
+
+⏺ Write(tests/test_prompt.py)
+  ⎿  Wrote 136 lines to tests/test_prompt.py
+       1 """Tests for backend/prompt.py and backend/reply.py. The prompt
+         tests need data/hmda.duckdb."""
+       2 import copy
+       4 import shutil
+       5 from pathlib import Path
+       6
+       7 import pytest
+       9 from population import ALL, NONE, Population
+      10 from prompt import CONTEXT_DIR, build_prompt_context, check_desc
+         riptions, load_descriptions
+     … +153 lines (ctrl+o to expand)
+
+⏺ Write(tests/test_pipeline.py)
+  ⎿  Wrote 297 lines to tests/test_pipeline.py
+       1 """Tests for backend/pipeline.py and backend/model_client.py, of
+         fline with FakeModel or stub clients.
+       2
+         the reference values.
+       4 """
+       5 import contextlib
+       6 import io
+       8 import math
+       9 from pathlib import Path
+      10 from types import SimpleNamespace
+     … +368 lines (ctrl+o to expand)
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+⏺ DuckDB only lets a UNION's ORDER BY name output columns, not expressions. I'll
+  give each branch an explicit sort column in the test query.
+
+⏺ Bash(.venv/bin/python - <<'EOF'
+      from pathlib import Path…)
+  ⎿  Updated tests/test_pipeline.py (+11 -10)
+      31  
+      32  # Denial reasons and reporting-status totals in one query, as t
+          he domain rules ask for.
+      33  COMBINED_DENIAL_SQL = """
+      34 -SELECT 'reason' AS row_type, CAST(d.reason_code AS VARCHAR) AS 
+         -code, l.label, count(DISTINCT d.row_id) AS records             
+      34 +SELECT 1 AS section, 'reason' AS row_type, CAST(d.reason_code A
+         +S VARCHAR) AS code, l.label,                                   
+      35 +       count(DISTINCT d.row_id) AS records                     
+      36  FROM denial_reasons AS d
+      37  JOIN applications AS a ON a.row_id = d.row_id
+      38  JOIN denial_reason_labels AS l ON l.code = d.reason_code
+      39  WHERE a.action_taken = 3
+      40  GROUP BY d.reason_code, l.label
+      41  UNION ALL
+      41 -SELECT 'no_reason_status', 'exempt', 'Exempt (code 1111)', coun
+         -t(*)                                                           
+      42 +SELECT 2, 'no_reason_status', 'exempt', 'Exempt (code 1111)', c
+         +ount(*)                                                        
+      43  FROM applications AS a WHERE a.action_taken = 3 AND a.denial_re
+          ason_status = 'exempt'
+      44  UNION ALL
+      44 -SELECT 'no_reason_status', 'not_applicable', 'Not applicable (c
+         -ode 10)', count(*)                                             
+      45 +SELECT 2, 'no_reason_status', 'not_applicable', 'Not applicable
+         + (code 10)', count(*)                                          
+      46  FROM applications AS a WHERE a.action_taken = 3 AND a.denial_re
+          ason_status = 'not_applicable'
+      47  UNION ALL
+      47 -SELECT 'no_reason_status', 'blank', 'Blank', count(*)          
+      48 +SELECT 2, 'no_reason_status', 'blank', 'Blank', count(*)       
+      49  FROM applications AS a WHERE a.action_taken = 3 AND a.denial_re
+          ason_status = 'blank'
+      50  UNION ALL
+      50 -SELECT 'total', NULL, 'All denied records', count(*)           
+      51 +SELECT 3, 'total', NULL, 'All denied records', count(*)        
+      52  FROM applications AS a WHERE a.action_taken = 3
+      52 -ORDER BY CASE row_type WHEN 'reason' THEN 1 WHEN 'no_reason_sta
+         -tus' THEN 2 ELSE 3 END, records DESC, code                     
+      53 +ORDER BY section, records DESC, code                           
+      54  """
+      55  
+      56  
+     ...
+      114      result, _ = ask(guard, context, sql_reply(COMBINED_DENIAL_
+           SQL, codes=(3,)))
+      115      assert result.status == "answered"
+      116      assert result.population == Population("codes", (3,))
+      116 -    assert result.result.columns == ["row_type", "code", "labe
+          -l", "records"]                                                
+      117 +    assert result.result.columns == ["section", "row_type", "c
+          +ode", "label", "records"]                                     
+      118      rows = result.result.rows
+      119      expected = reference["denials"]
+      120  
+     … 13 more lines (ctrl+o to expand)
+  ⎿  (timeout 10m)
+
+⏺ All 215 tests pass. Before spending API calls, I'll read the generated system
+  prompt end to end.
+
+  Ran 1 shell command (ctrl+o to expand)
+⏺ The prompt reads correctly. Next, the first live call: the average-loan-amount
+  question, run once.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The first live call succeeded. Next, the denial-reasons question, also run
+  once.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The pipeline worked correctly—it rejected the denial query without retrying.
+  Now I'll check the loan-amount rows against reference values, then separately
+  run the rejected denial SQL locally for diagnostic purposes.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Both questions were tried once each. Last step: the README and the guard doc's
+  "Not yet done" section.
+
+⏺ Bash(.venv/bin/python - <<'EOF'
+      from pathlib import Path…)
+  ⎿  Updated README.md (+29 -3)
+       7  - duckdb ingestion (preserve all source rows)
+       8  - reference calculations and SQL comparisons for average loan a
+          mount by loan type and main denial reasons
+       9  - SQL guard: validation and restricted execution of a single re
+          ad-only query (see `docs/sql-guard.md`)
+      10 +- question pipeline (`backend/pipeline.py`): one Claude Sonnet 
+         +5.5 call returns SQL, a clarifying                             
+      11 +  question or a refusal; the SQL goes through the guard and a p
+         +opulation check, then runs. No retries.                        
+      12  
+      13  Will be implemented:
+      12 -- LLM integration                                              
+      13 -- clear population labels and answer caveats                   
+      14 +- plain-language answers, population labels and answer caveats 
+      15 +- evaluation question set                                      
+      16  - FastAPI backend
+      17  - React interface
+      18  
+     ...
+      26  .venv/bin/pip install -r requirements.txt
+      27  ```
+      28  
+      29 +Copy `.env.example` to `.env` and set `ANTHROPIC_API_KEY` (only
+         + needed for live model calls; the                              
+      30 +tests use a fake model). The key is read from `.env` only and i
+         +s never printed or logged.                                     
+      31 +                                                               
+      32  Place the dataset at `data/raw/county_06037-06083.csv` (2024 HM
+          DA, Los Angeles and Santa Barbara counties). The `data/` direct
+          ory is not committed.
+      33  
+      34  ## Build the database
+     ...
+      47  
+      48  Runs the baseline SQL for "average loan amount by loan type" (o
+          riginated loans only) and "main denial reasons" (denied applica
+          tions only), and compares the results with `eval/reference_chec
+          ks.py`, which computes the same answers from the raw CSV withou
+          t DuckDB. It exits with status 1 if anything differs.
+      49  
+      50 +## Ask a question                                              
+      51 +                                                               
+      52 +```bash                                                        
+      53 +.venv/bin/python scripts/ask.py "What is the average loan amoun
+         +t by loan type?"                                               
+      54 +```                                                            
+      55 +                                                               
+      56 +Makes one model call and prints the status, the SQL, the guard 
+         +and population-check outcomes and the                          
+      57 +result rows. Each request is recorded in `data/logs/requests.js
+         +onl` (question, raw reply, SQL, check                          
+      58 +outcomes, token usage, latency; no result rows). `--save PATH` 
+         +also writes the full result as JSON.                           
+      59 +                                                               
+      60 +How it works:                                                  
+      61 +- The system prompt is built from `backend/context/schema.toml`
+         + (table and column descriptions,                               
+      62 +  checked against the live schema), `backend/context/domain_rul
+         +es.md` and the guard's function list.                          
+      63 +- The model replies with structured JSON (`backend/reply.py`): 
+         +`sql`, `clarification` or `refusal`.                           
+     … 15 more lines (ctrl+o to expand)
+  ⎿  Updated docs/sql-guard.md (+4 -3)
+      119  - **Not a security boundary against local access.** The guard 
+           constrains generated SQL. It does
+      120    not protect the database file from other processes or users 
+           on the machine.
+      121  
+      122 -## Not yet done                                               
+      122 +## Population check                                           
+      123  
+      124 -- Deriving answer caveats (for example "originated loans only"
+          -) from the validated SQL's                                    
+      125 -  `action_taken` filter. The qualified parse tree is kept for 
+          -this.                                                         
+      124 +The population (the `action_taken` codes a query covers) is re
+          +ad from the validated SQL's qualified                         
+      125 +parse tree by `backend/population.py`, not by the guard. See t
+          +hat module's docstring for the                                
+      126 +supported filter shapes. Answer caveats built from it are not 
+          +done yet.                                                     
+  ⎿  (timeout 10m)
+
+⏺ I've built the Sonnet pipeline and run both assignment examples once each
+  through the live model. The loan-amount question matches the reference values
+  exactly. The denial-reasons question returned no rows: the population check
+  rejected its SQL, and with no retries the request ended there. All 215 tests
+  pass. Nothing is committed.
+
+  What's built
+
+  - One call per question to claude-sonnet-5-5 with medium effort. The SDK's
+    automatic retries are off and no fallback to another model is configured.
+  - Structured replies: the model returns one of three kinds (sql, clarification
+    or refusal), defined and checked in reply.py (backend/reply.py).
+  - Checks before running: the existing guard validates the SQL, then
+    population.py (backend/population.py) checks the population. Only then does
+    the query run.
+  - Prompt (prompt.py (backend/prompt.py)): built from your two context files,
+    which are checked against the live schema, plus the guard's function list.
+  - Logging (request_log.py (backend/request_log.py)): one record per request in
+    data/logs/requests.jsonl.
+  - Fake model in model_client.py (backend/model_client.py) for offline tests.
+  - API key: read only from the root .env and passed straight to the SDK. A test
+    checks it never reaches the log, and I confirmed the live log has no key in
+    it. .env.example has a placeholder.
+  - CLI: scripts/ask.py runs one question and prints the result.
+  - Context files: I applied the agreed updates to domain_rules.md
+    (backend/context/domain_rules.md) and schema.toml
+    (backend/context/schema.toml).
+
+  While testing, I found and closed a gap in the population check: WHERE l.label
+  = 'Loan originated' on the joined label table filters the population without
+  mentioning action_taken. The check now treats every column of
+  action_taken_labels as part of the outcome, so filtering on one is rejected.
+
+  Live run 1: "What is the average loan amount by loan type?"
+
+  The guard accepted the query, and the population check verified action_taken
+  [1].
+
+  SELECT lt.label AS loan_type, a.loan_type AS loan_type_code,
+  AVG(a.loan_amount) AS mean_loan_amount,
+         MEDIAN(a.loan_amount) AS median_loan_amount, COUNT(*) AS record_count
+  FROM applications a JOIN loan_type_labels lt ON lt.code = a.loan_type
+  WHERE a.action_taken = 1 GROUP BY lt.label, a.loan_type ORDER BY a.loan_type
+
+  ┌──────────────┬─────────────────┬─────────────────────┬──────────────────┐
+  │  Loan type   │ Count (live /   │  Mean (live / ref)  │ Median (live /   │
+  │              │      ref)       │                     │       ref)       │
+  ├──────────────┼─────────────────┼─────────────────────┼──────────────────┤
+  │ Conventional │ 88,315 / 88,315 │ 671,327.46 /        │ 455,000 /        │
+  │              │                 │ 671,327.46          │ 455,000          │
+  ├──────────────┼─────────────────┼─────────────────────┼──────────────────┤
+  │ FHA          │ 9,128 / 9,128   │ 621,573.18 /        │ 605,000 /        │
+  │              │                 │ 621,573.18          │ 605,000          │
+  ├──────────────┼─────────────────┼─────────────────────┼──────────────────┤
+  │ VA           │ 2,346 / 2,346   │ 710,106.56 /        │ 655,000 /        │
+  │              │                 │ 710,106.56          │ 655,000          │
+  ├──────────────┼─────────────────┼─────────────────────┼──────────────────┤
+  │ USDA RHS/FSA │ 16 / 16         │ 241,875.00 /        │ 245,000 /        │
+  │              │                 │ 241,875.00          │ 245,000          │
+  └──────────────┴─────────────────┴─────────────────────┴──────────────────┘
+
+  All four loan types match the reference values. The call took 4.8 s.
+
+  Live run 2: "What were the main denial reasons?"
+
+  The status was population_unverified, so no rows were returned. The model
+  followed the combined-result rule: a row_type column, the reason rows, the
+  three status rows and a total. The guard accepted the query. To force a row
+  for each status even when its count is 0, the model wrote:
+
+  ... FROM (SELECT 'exempt' AS status UNION ALL ...) s
+  LEFT JOIN applications a ON a.denial_reason_status = s.status AND
+  a.action_taken = 3
+  WHERE a.action_taken = 3 OR a.row_id IS NULL ...
+
+  That puts the population filter in a JOIN ... ON clause and under OR, so the
+  check rejected it, as agreed.
+
+  Afterwards I ran that SQL locally for diagnosis, outside the pipeline. Even if
+  it had passed the population check, it would have failed in DuckDB: it sorts
+  with ORDER BY CASE ... over a UNION, and DuckDB only allows output column
+  names there. My own test query hit the same error until I added a sort column.
+  The call took 7.4 s and reused the cached system prompt (4,554 tokens).
+
+  Decision for you
+
+  The rules ask for zero rows but don't say how to produce them, and the model's
+  way breaks both the population check and DuckDB. I'd add two lines to the SQL
+  rules in your domain_rules.md:
+  - "For a row that must appear even when its count is 0, use one aggregate
+    without GROUP BY per value (each with its own WHERE)."
+  - "ORDER BY over a UNION may only name output columns; add a sort column if
+    needed."
+
+  I haven't changed the file. If you want them, I'll add them and re-run the
+  denial question once.
+
+❯ very good . now add those two SQL rules and rerun the denial question once.
+  keep population check unchanged. compare all reason counts, status totals and
+  population total against the reference. preserve original failed run in the
+  logs and report both outcomes
+
+⏺ Update(backend/context/domain_rules.md)
+  ⎿  Added 4 lines
+      78    there is no action_taken filter, and "none" when the query re
+          ads only
+      79    label tables.
+      80  - Avoid joins that repeat records and distort counts or average
+          s.
+      81 +- For a row that must appear even when its count is 0, use one 
+         +aggregate                                                      
+      82 +  without GROUP BY per value, each with its own WHERE.         
+      83 +- ORDER BY over a UNION may only name output columns; add a sor
+         +t column                                                       
+      84 +  if needed.                                                   
+      85  - Use ORDER BY when the requested order matters.
+      86  - Do not write numerical findings yourself. The database suppli
+          es
+      87    the numbers after execution.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The two rules are added and the tests still pass. Next, the single rerun of
+  the denial question.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Next I'll compare every row with the reference, and confirm the original
+  failed run is still in the log, unchanged.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ With the two new SQL rules, the denial question now returns the right answer:
+  every reason count, status total and the population total match the reference.
+  I left the population check unchanged and ran the question once. The original
+  failed run is still in the log, unchanged.
+
+  The two outcomes
+
+  ┌─────────────┬──────────────┬───────────────────────┬────────────────────┐
+  │     Run     │   Prompt     │        Status         │       Notes        │
+  │             │   version    │                       │                    │
+  ├─────────────┼──────────────┼───────────────────────┼────────────────────┤
+  │             │              │                       │ Population filter  │
+  │ Original    │ e11fb029a83c │ population_unverified │ in a LEFT JOIN ... │
+  │ (a974937d)  │              │                       │  ON and under OR;  │
+  │             │              │                       │ no rows            │
+  ├─────────────┼──────────────┼───────────────────────┼────────────────────┤
+  │             │              │                       │ Population check   │
+  │ Rerun       │ d3a2e4539862 │ answered              │ verified           │
+  │ (c23b24c0)  │              │                       │ action_taken [3];  │
+  │             │              │                       │ 13 rows; 9.8 s     │
+  └─────────────┴──────────────┴───────────────────────┴────────────────────┘
+
+  The log now has three records: the loan-amount run, the failed denial run and
+  the rerun. The first two are byte-identical to my snapshot from before the
+  rerun. The prompt version changed because the rules changed, so the two denial
+  runs can be told apart.
+
+  The rerun followed both new rules:
+  - Each reporting status has its own aggregate without GROUP BY, each with its
+    own WHERE action_taken = 3. So a status with no records still gets a row
+    with 0.
+  - It added a sort_group column, so the ORDER BY over the UNION names only
+    output columns.
+
+  Every part of the query that reads applications has the same filter, which is
+  why the population check passed.
+
+  Comparison with the reference
+
+  ┌─────────────────────────────────────────────┬────────┬───────────┐
+  │                    Item                     │  Live  │ Reference │
+  ├─────────────────────────────────────────────┼────────┼───────────┤
+  │ Debt-to-income ratio                        │ 17,133 │ 17,133    │
+  ├─────────────────────────────────────────────┼────────┼───────────┤
+  │ Credit history                              │ 7,309  │ 7,309     │
+  ├─────────────────────────────────────────────┼────────┼───────────┤
+  │ Collateral                                  │ 6,618  │ 6,618     │
+  ├─────────────────────────────────────────────┼────────┼───────────┤
+  │ Credit application incomplete               │ 6,567  │ 6,567     │
+  ├─────────────────────────────────────────────┼────────┼───────────┤
+  │ Other                                       │ 5,946  │ 5,946     │
+  ├─────────────────────────────────────────────┼────────┼───────────┤
+  │ Unverifiable information                    │ 2,702  │ 2,702     │
+  ├─────────────────────────────────────────────┼────────┼───────────┤
+  │ Insufficient cash                           │ 2,035  │ 2,035     │
+  ├─────────────────────────────────────────────┼────────┼───────────┤
+  │ Employment history                          │ 435    │ 435       │
+  ├─────────────────────────────────────────────┼────────┼───────────┤
+  │ Mortgage insurance denied                   │ 10     │ 10        │
+  ├─────────────────────────────────────────────┼────────┼───────────┤
+  │ Status: exempt                              │ 156    │ 156       │
+  ├─────────────────────────────────────────────┼────────┼───────────┤
+  │ Status: not applicable                      │ 0      │ 0         │
+  ├─────────────────────────────────────────────┼────────┼───────────┤
+  │ Status: blank                               │ 0      │ 0         │
+  ├─────────────────────────────────────────────┼────────┼───────────┤
+  │ Population total (denied, action_taken = 3) │ 39,848 │ 39,848    │
+  └─────────────────────────────────────────────┴────────┴───────────┘
+
+  Every value matches, and the reasons come back in the same order as the
+  reference (count descending, then code). No records are lost: 39,692 records
+  with reasons plus 156 exempt makes 39,848.
+
+  One cosmetic point: the blank and not_applicable rows are both 0, and their
+  order between them is arbitrary. That doesn't affect correctness.
+
+  The API key appears nowhere in the log. Nothing is committed.
+
+❯ perfect , now let's create docs/llm-smoke-tests.md - it should cover
+  successful loan-amount run, rejected denial run, and successful denial rerun.
+  make sure to use data/logs/requests.jsonl for prompt versions, statuses and
+  latencies, and the saved outputs and reference comparisons for result
+  correctness. explain the two prompt changes before the rerun and that the
+  population check stayed unchanged. label these development smoke tests,
+  because it is not a full evaluation. do not include secrets, do not change
+  code and do not make new API calls
+
+⏺ I'll pull the exact values from the request log and the saved outputs, so
+  nothing in the doc is typed from memory.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I'll check the file timestamps, to confirm the population check and the rest
+  of the code were not changed between the runs.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Timestamps confirm all code predates the first live run (22:04:55 UTC), with
+  only domain_rules.md edited before the rerun (22:09:08). Now I'll write up the
+  doc.
+
+⏺ Write(docs/llm-smoke-tests.md)
+  ⎿  Wrote 187 lines to docs/llm-smoke-tests.md
+      1 # LLM smoke tests (development)
+      3 These are development smoke tests, not an evaluation. Each assign
+        ment example question was sent to
+      4 the live model once, on 2026-10-18, to check the pipeline end to
+      5 the pipeline works on these two questions. They do not measure ac
+        curacy. A proper evaluation needs
+         unanswerable questions, and
+      7 several runs per question, because the model's replies vary from
+        run to run.
+      9 ## Setup
+     … +256 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Written for: reviewers of the repository who want to see what the live runs
+  showed.
+
+  I've written docs/llm-smoke-tests.md. It covers the successful loan-amount
+  run, the rejected denial run and the successful denial rerun, and is labelled
+  as development smoke tests rather than an evaluation. I made no API calls and
+  changed no code.
+
+  Where the numbers come from:
+  - Prompt versions, statuses, latencies and token counts: the three records in
+    data/logs/requests.jsonl.
+  - Result rows: the JSON files saved by --save.
+  - Expected values: eval/reference_checks.py, re-run locally.
+
+  What it covers:
+  - Each run: the SQL, the guard and population-check outcomes, and a row-by-row
+    comparison with the reference (every row matches for runs 1 and 3).
+  - Rejected denial run: why the population check rejected it (the filter sat
+    inside JOIN ... ON and under OR). It also records that running the rejected
+    SQL locally afterwards showed it would have failed in DuckDB anyway. That
+    diagnostic run is labelled as local only.
+  - Before the rerun: the two SQL rules added to domain_rules.md, and the prompt
+    version change from e11fb029a83c to d3a2e4539862. It states that the
+    population check and all other code stayed unchanged, which the file
+    timestamps confirm.
+  - Limits:
+    - Only two questions, one run each.
+    - The rerun followed a prompt fix made for that same question, so its
+      success says little about new questions.
+    - No live clarification or refusal tests.
+    - No answer text yet.
+
+  Two things to check:
+  - The run 3 SQL in the doc is reformatted for reading, with the repeated
+    column aliases dropped. The doc says so, and the exact text is in the log.
+  - The doc says the log and saved outputs stay local: data/ isn't committed,
+    and the saved JSON files are in my scratchpad, outside the repository. If
+    you want the saved outputs kept, I can copy them somewhere in the
+    repository.
+
+  There are no secrets in the doc. Nothing is committed yet; that includes the
+  pipeline code and this doc.

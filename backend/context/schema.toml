@@ -1,0 +1,130 @@
+# Table and column descriptions for the model prompt.
+# Column types come from the live database; do not repeat them here.
+# labels identifies the lookup table for readable code labels.
+
+[tables.applications]
+description = """
+One row per source record in the 2024 public HMDA dataset for Los Angeles
+and Santa Barbara counties. Includes applications, preapproval requests,
+and purchased loans. All 208,881 rows are retained, including 343 additional
+copies of identical rows. A record is not necessarily a unique borrower
+or a unique underlying loan. The table name is historical: in questions,
+"applications" means action_taken 1-5 (see the domain rules).
+"""
+
+[tables.applications.columns.row_id]
+description = """
+Internal identifier assigned from the source CSV data-row position.
+Unique for each source record, including records with identical values.
+Not a lender-reported application ID or borrower ID.
+"""
+
+[tables.applications.columns.county_code]
+description = """
+Five-digit county FIPS code stored as text. '06037' means Los Angeles
+County; '06083' means Santa Barbara County. Preserve leading zeros.
+"""
+
+[tables.applications.columns.action_taken]
+description = """
+Record outcome: 1 = originated; 2 = approved but not accepted;
+3 = application denied; 4 = withdrawn; 5 = closed for incompleteness;
+6 = purchased loan; 7 = preapproval request denied;
+8 = preapproval request approved but not accepted.
+"""
+labels = "action_taken_labels"
+
+[tables.applications.columns.loan_type]
+description = """
+Loan program: 1 = Conventional; 2 = FHA; 3 = VA; 4 = USDA RHS/FSA.
+This is different from loan purpose, such as purchase or refinance.
+"""
+labels = "loan_type_labels"
+
+[tables.applications.columns.loan_amount]
+description = """
+Loan amount in dollars, not thousands. Represents the loan amount or
+amount applied for, depending on action_taken. Public values are
+$10,000-interval midpoints, not exact underlying amounts. Outliers
+are retained.
+"""
+
+[tables.applications.columns.denial_reason_status]
+description = """
+Reporting status across all four source denial-reason fields:
+'reasons' = at least one reason code 1-9;
+'exempt' = code 1111, exempt from reporting;
+'not_applicable' = code 10;
+'blank' = all four fields empty.
+An exempt or blank status does not mean no reason for denial existed.
+"""
+
+[tables.denial_reasons]
+description = """
+Prepared from all four source denial-reason columns. One row per source
+record per reported reason, with a unique (row_id, reason_code) pair.
+Contains reason codes 1-9 only; blanks, code 10, and code 1111 are excluded.
+Records here have action_taken 3 or 7. Join to applications on row_id
+to select the intended population or apply county and loan-type filters.
+A record may have multiple reasons, so joins can multiply application rows.
+"""
+
+[tables.denial_reasons.columns.row_id]
+description = """
+References applications.row_id. The same source record can appear
+multiple times with different reasons. Use COUNT(DISTINCT row_id)
+when counting records after a join that can repeat them.
+"""
+
+[tables.denial_reasons.columns.reason_code]
+description = """
+Reported denial reason: 1 = debt-to-income ratio; 2 = employment history;
+3 = credit history; 4 = collateral; 5 = insufficient cash;
+6 = unverifiable information; 7 = credit application incomplete;
+8 = mortgage insurance denied; 9 = other.
+Use denial_reason_labels for the displayed label.
+"""
+labels = "denial_reason_labels"
+
+[tables.denial_reasons.columns.slot]
+description = """
+Position of the source denial-reason column, from 1 to 4.
+Positions may have gaps. Slot position does not establish priority
+or importance; do not restrict reason counts to slot 1.
+"""
+
+[tables.loan_type_labels]
+description = """
+One row per loan-type code, providing its readable label.
+Join applications.loan_type to loan_type_labels.code.
+"""
+
+[tables.loan_type_labels.columns.code]
+description = "Unique loan-type code from 1 to 4."
+
+[tables.loan_type_labels.columns.label]
+description = "Readable label for the loan-type code."
+
+[tables.action_taken_labels]
+description = """
+One row per action-taken code, providing its readable label.
+Join applications.action_taken to action_taken_labels.code.
+"""
+
+[tables.action_taken_labels.columns.code]
+description = "Unique action-taken code from 1 to 8."
+
+[tables.action_taken_labels.columns.label]
+description = "Readable label for the record outcome."
+
+[tables.denial_reason_labels]
+description = """
+One row per real denial-reason code, providing its readable label.
+Join denial_reasons.reason_code to denial_reason_labels.code.
+"""
+
+[tables.denial_reason_labels.columns.code]
+description = "Unique denial-reason code from 1 to 9."
+
+[tables.denial_reason_labels.columns.label]
+description = "Readable label for the denial reason."

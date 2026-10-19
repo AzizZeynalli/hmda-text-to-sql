@@ -3,7 +3,9 @@ Converts natural language questions into SQL over a subset of HMDA data, validat
 
 Uses Claude Sonnet 5.5 (`claude-sonnet-5-5`) through the Anthropic API. I chose a hosted model to avoid local model setup and to support structured SQL, clarification and refusal responses.
 
-Demo: [watch the demo](demo/demo.mp4)
+Demo:
+
+https://github.com/user-attachments/assets/e17bd95e-54d3-4eb3-befc-4e11ac70b5c3
 
 ## Architecture
 

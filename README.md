@@ -1,27 +1,65 @@
 # hmda-text-to-sql
-Converts natural language questions into SQL over a subset of HMDA data, checks each query against the schema before running it, and returns the result rows with a short written answer.
+Converts natural language questions into SQL over a subset of HMDA data, validates each query before execution, and returns result rows with written summaries for supported result types.
 
-See [docs/architecture.md](docs/architecture.md) for an overview diagram.
+Uses Claude Sonnet 5.5 (`claude-sonnet-5-5`) through the Anthropic API. I chose a hosted model to avoid local model setup and to support structured SQL, clarification and refusal responses.
 
-## Current status
-Implemented:
-- data profiling
-- duckdb ingestion (preserve all source rows)
-- reference calculations and SQL comparisons for average loan amount by loan type and main denial reasons
-- SQL guard: validation and restricted execution of a single read-only query (see `docs/sql-guard.md`)
-- Sonnet integration with structured SQL, clarification and refusal responses
-- population checks and request logging
-- offline pipeline tests using fake model
-- live smoke tests for both assignment examples (see docs/llm-smoke-tests.md)
-- plain-language answers for loan amounts by loan type and for denial reasons, written by code from the result rows (`backend/answer_text.py`)
+Demo: [watch the demo](demo/demo.mp4)
 
-- FastAPI backend (`POST /api/ask`, `GET /api/health`) with a configurable concurrency limit, and offline API tests with a fake model
-- React interface (question form, summary, results table, SQL panel, every response status), served by the API server once built, with offline UI tests
+## Architecture
 
-Will be implemented:
-- Plain-language answers for other result types, and user-facing caveats
-- Broader question evaluation
+```mermaid
+flowchart TD
+    UI["React UI"] --> API["FastAPI"]
+    API --> Pipeline["Shared Python pipeline"]
+    Eval["Evaluation runner"] --> Pipeline
+    Pipeline --> Model["Sonnet"]
+    Model -->|SQL| Checks["SQL guard and population check"]
+    Checks -->|Accepted| DB[("DuckDB")]
+    DB --> Response["Response: results, summary or message"]
+    Model -->|Clarification, refusal or error| Response
+    Checks -->|Rejected| Response
+    Response --> API
+    Response --> Eval
+    API --> UI
+```
 
+See [docs/architecture.md](docs/architecture.md) for more context.
+
+## Key design choices
+
+- DuckDB fits a static CSV and analytical queries without requiring a database server. I considered PostgreSQL but chose simpler local setup.
+- Text-to-SQL supports questions beyond predefined queries. I considered generated Python, but SQL is easier to inspect and validate before execution.
+- Sonnet provides structured SQL, clarification and refusal responses through a hosted API. I considered a local text-to-SQL model, but that would add hardware and setup requirements.
+- Loan amount statistics default to originated loans (`action_taken = 1`). Denial reasons default to denied applications (`action_taken = 3`), with denied preapprovals included only when requested.
+- The SQL guard checks statements, tables, functions and columns. A separate check verifies supported population filters before execution.
+- Numerical findings come from executed SQL. Python builds written summaries from those rows for supported result types.
+- The API, CLI and evaluation use the same Python pipeline, with one model call per question and no automatic retries.
+
+See [design decisions](docs/decisions.md) for alternatives and remaining limitations.
+
+## Evaluation results
+
+One frozen 18-question Sonnet run produced:
+
+- 13 numerical passes against independent CSV calculations
+- 0 failures
+- 5 clarification/refusal responses manually reviewed and accepted (see the manual review notes)
+
+The manual review is recorded separately; the original automated results are preserved. This is one run on a small development question set, not a general accuracy guarantee.
+
+See the [saved results](eval/results/20261019T083508Z-live-6e75bc/) and [manual review](eval/results/20261019T083508Z-live-6e75bc/manual-review.md).
+
+The questions were developed alongside the system, so this is a development evaluation rather than a held-out benchmark. Some questions had already been used in smoke tests.
+
+After the earlier denial smoke test failed, I added two SQL rules to the prompt: use separate aggregates to return reporting statuses even when their counts are zero, and use output columns for ordering UNION results. These changes happened before the frozen evaluation. The original failure remains documented in [the smoke-test history](docs/llm-smoke-tests.md).
+
+## Current limitations
+
+- Written summaries support originated loan amounts by loan type and denied-application reasons. Other successful queries return a results table with a fallback note.
+- Rates and percentages are not supported.
+- Complex population filters are rejected when the pipeline cannot verify them.
+- Evaluation used one run per question on a development set. No separate held-out or adversarial evaluation was performed.
+- Result tables show all returned columns, including helper columns used for sorting.
 
 ## Setup
 
@@ -33,6 +71,8 @@ python3.11 -m venv .venv
 ```
 
 Place the dataset at `data/raw/county_06037-06083.csv` (2024 HMDA, Los Angeles and Santa Barbara counties). The `data/` directory is not committed.
+
+Use the CSV supplied with the assignment: [download the dataset](https://ffiec.cfpb.gov/v2/data-browser-api/view/csv?counties=06037,06083&years=2024).
 
 ## Build the database
 
@@ -65,7 +105,7 @@ One server, `scripts/serve.py`, serves both the API under `/api` and the built R
 ```bash
 # once, and again after frontend changes
 cd frontend
-npm install
+npm ci
 npm run build        # writes frontend/dist
 cd ..
 
@@ -112,7 +152,7 @@ For working on the UI, use the Vite dev server instead of a build. Start `script
 
 ```bash
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
 
@@ -198,3 +238,43 @@ The whole suite runs offline: it uses a fake model, needs no API key and makes n
 | `tests/test_api.py` | the HTTP API: response for each status, input validation, the concurrency limit (503, slots freed after errors), JSON-safe numbers, and the startup wiring in `scripts/serve.py` |
 
 See `docs/sql-guard.md` for what the guard enforces and the limits of its resource controls.
+
+## Project notes
+
+- [Design decisions and alternatives](docs/decisions.md)
+- [Architecture](docs/architecture.md)
+- [Development smoke tests](docs/llm-smoke-tests.md)
+- [AI assistance history](ai-history/)
+
+## Working with AI
+
+I used Claude Code for most implementation (Sonnet for the first profiling
+session, Opus 5.5 after that). Full session logs are in `ai-history/`.
+
+What I did myself:
+- Made the design decisions (DuckDB, keeping all rows, default
+  populations, rejecting unverifiable SQL) and recorded them in
+  `docs/decisions.md`.
+- Wrote the schema descriptions and domain rules the model uses.
+- Wrote the first versions of the reference checks, the answer-summary
+  functions, the API endpoint and the React form, then had Claude Code
+  review and extend them.
+- Wrote the evaluation questions and expected answers before any
+  evaluation run.
+
+What Claude Code did:
+- Wrote most of the infrastructure: profiling script, data loading,
+  SQL guard, pipeline wiring, evaluation runner and most tests.
+- Reviewed my code and explained each issue before changing it.
+
+How I checked the work:
+- Numerical evaluation results are compared with values computed
+  from the raw CSV by standard-library scripts that don't use DuckDB
+  or the app pipeline.
+- I asked for data interpretations to be checked against official HMDA
+  documentation. This clarified that public loan amounts use $10,000-bin
+  midpoints and that income = 1111 represents $1,111,000, rather than a
+  missing-value marker.
+- When the guard's temp-disk limit didn't seem to be enforced, I kept
+  the setting, documented enforcement as unverified, and included a
+  reproduction script.

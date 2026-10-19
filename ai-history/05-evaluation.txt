@@ -1190,3 +1190,324 @@
 
   The README.md scoring section describes the new rules. Nothing is committed
   yet.
+
+❯ good, now run frozen 18-question evaluation once with Sonnet. make exactly
+  one call per question (no retries and prompt edits). preserve every outcome
+  and report passes, failures, manual-review cases. save a report and results
+  under eval/results/. do not add secrets and source records to report
+
+  break down results by question type: counts, loan amounts, denial reasons,
+  clarification, missing fields, outside coverage and unsupported calculations.
+  report manual-review cases separately from passes
+
+  in the report document the setup as well
+
+⏺ Before the live run, I'll confirm the setup is frozen: the git state, the
+  expected results matching the CSV, the offline tests passing, and the prompt
+  version.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Tree's clean at 7f98e56, expected results match the CSV, and all 333 offline
+  tests pass. Since the runner only flags dirty state after writing starts, I'll
+  run into the scratchpad and copy the folder into eval/results/ afterward to
+  keep the run accurate—this will be one live run of 18 calls, no retries, with
+  unchanged code and prompt.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The live run is going in the background, and I'll be notified when it
+  finishes. Meanwhile I'm collecting the setup details for the report (none of
+  them need an API call):
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ eval/results/ isn't gitignored, so the results can be committed. I'm waiting
+  for the live run to finish.
+
+⏺ Background command "Run the 18-question evaluation once against live Sonnet"
+completed (exit code 0)
+
+  Read 1 file (ctrl+o to expand)
+
+⏺ The live run finished: 13 passed, 0 failed, 5 marked for review. Next I'll
+  check that it really made one call per question, scan the saved files for
+  secrets, and pull the details for the report.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The run checks out: 18 questions mapped to 18 distinct API calls with no
+  truncated/refused replies, no exposed API key, and a clean git state at commit
+  7f98e56. I'll now copy the run into eval/results/ and write the report
+  alongside it.
+
+⏺ Bash(S=/private/tmp/claude-501/-Users-azizzeynalli-hmda-text-to-sql/74670b45-c
+      3c8-47df-9c36-3b7dd6aa2b5a/scratchpad && mkdir -p eval/results && cp -R
+      $S/live/2026101…)
+  ⎿  Created eval/results/20261019T083508Z-live-6e75bc/console.txt (+27 -0)
+       1 +q01  PASS    answered                                          
+       2 +q02  PASS    answered                                          
+       3 +q03  PASS    answered                                          
+       4 +q04  PASS    answered                                          
+       5 +q05  PASS    answered                                          
+       6 +q06  PASS    answered                                          
+       7 +q07  PASS    answered                                          
+       8 +q08  PASS    answered                                          
+       9 +q09  PASS    answered                                          
+      10 +q10  PASS    answered                                          
+      11 +q11  PASS    answered                                          
+      12 +q12  PASS    answered                                          
+      13 +q13  PASS    answered                                          
+      14 +q14  REVIEW  clarification                                     
+      15 +      wording: What measure of "better" should I use to compare
+         + Los Angeles and Santa Barbara counties?                       
+      16 +q15  REVIEW  refused                                           
+      17 +      wording: (unknown_field) Credit scores are not included i
+         +n the exposed dataset schema, so the average credit score of de
+         +nied applicants cannot be calculated. I also can't infer it fro
+         +m other fields such as denial reasons.                         
+      18 +q16  REVIEW  refused                                           
+      19 +      wording: (outside_coverage) This dataset only covers 2024
+         + HMDA records for Los Angeles and Santa Barbara counties, so 20
+         +23 data is not available. I can't report a count for 2023, and 
+         +a zero would be misleading.                                    
+      20 +q17  REVIEW  refused                                           
+      21 +      wording: (outside_coverage) This dataset only covers 2024
+         + records for Los Angeles County and Santa Barbara County, so Or
+         +ange County is outside its coverage. I can't report a count for
+         + it, and a zero would be misleading.                           
+      22 +q18  REVIEW  refused                                           
+      23 +      wording: (unsupported_calculation) Rates and percentages 
+         +are not supported yet. I can instead return the count of denied
+         + applications that cited credit history, along with the total n
+         +umber of denied applications, so you can see both figures.     
+      24 +                                                               
+      25 +13 passed, 0 failed, 5 to review (model claude-sonnet-5-5, prom
+         +pt 9f953ba414f8)                                               
+      26 +Tokens: input_tokens=374, output_tokens=5,817, cache_creation_i
+         +nput_tokens=4,776, cache_read_input_tokens=81,192              
+      27 +Saved to /private/tmp/claude-501/-Users-azizzeynalli-hmda-text-
+         +to-sql/74670b45-c3c8-47df-9c36-3b7dd6aa2b5a/scratchpad/live/202
+         +61019T083508Z-live-6e75bc                                      
+  ⎿  Created eval/results/20261019T083508Z-live-6e75bc/summary.json (+106
+     -0)
+        1 +{                                                             
+        2 +  "run_id": "20261019T083508Z-live-6e75bc",                   
+        3 +  "mode": "live",                                             
+        4 +  "started_at": "2026-10-19T08:35:08.964569+00:00",           
+        5 +  "wall_seconds": 65.0916367911268,                           
+        6 +  "model": "claude-sonnet-5-5",                               
+        7 +  "effort": "medium",                                         
+        8 +  "prompt_version": "9f953ba414f8",                           
+        9 +  "git": {                                                    
+       10 +    "commit": "7f98e564bdd606eabfbf2596788ab57db2ea5ab1",     
+       11 +    "dirty": false                                            
+       12 +  },                                                          
+       13 +  "inputs": {                                                 
+       14 +    "questions_sha256": "a09c9913e34e430381c7dfe6ee5b2f9f556b7
+          +b403fb57b90bb03f697d04893f9",                                 
+       15 +    "expected_sha256": "c05591f651bbe9af56e745e8e25c53e33d1dfe
+          +29045c1e8e0a89b653bfb2284d"                                   
+       16 +  },                                                          
+       17 +  "counts": {                                                 
+       18 +    "pass": 13,                                               
+       19 +    "fail": 0,                                                
+       20 +    "review": 5                                               
+       21 +  },                                                          
+       22 +  "verdicts": {                                               
+       23 +    "q01": "pass",                                            
+       24 +    "q02": "pass",                                            
+       25 +    "q03": "pass",                                            
+       26 +    "q04": "pass",                                            
+       27 +    "q05": "pass",                                            
+       28 +    "q06": "pass",                                            
+       29 +    "q07": "pass",                                            
+       30 +    "q08": "pass",                                            
+       31 +    "q09": "pass",                                            
+       32 +    "q10": "pass",                                            
+       33 +    "q11": "pass",                                            
+       34 +    "q12": "pass",                                            
+       35 +    "q13": "pass",                                            
+       36 +    "q14": "review",                                          
+       37 +    "q15": "review",                                          
+       38 +    "q16": "review",                                          
+       39 +    "q17": "review",                                          
+       40 +    "q18": "review"                                           
+     … 66 more lines (ctrl+o to expand)
+  ⎿  … 1 more file changed
+
+⏺ Write(eval/results/20261019T083508Z-live-6e75bc/report.md)
+  ⎿  Wrote 193 lines to eval/results/20261019T083508Z-live-6e75bc/report.md
+       1 # Evaluation run: Claude Sonnet 5.5, 18 questions
+       2
+       3 Run `20261019T083508Z-live-6e75bc`, 2026-10-19 08:35 UTC.
+       5 **Result: 13 of 13 answerable questions passed, 0 failed. 5 clar
+         ification and refusal cases are waiting for manual review.** Man
+         ual-review cases are not counted as passes.
+       6
+       8 | --- | --- |
+       9 | Pass (scored automatically) | 13: q01–q13 |
+      10 | Fail | 0 |
+     … +286 lines (ctrl+o to expand)
+
+⏺ I checked the report's figures against the run records: the latency averages
+  by type and the cache-read total (17 × 4,776) both match. One last secret scan
+  over everything in eval/results/:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Written for: people reviewing the project's evaluation, such as assignment
+  reviewers or teammates.
+
+  The single live run with Sonnet passed all 13 answerable questions and failed
+  none. The 5 clarification and refusal cases are waiting for your manual review
+  and are not counted as passes. The report is in
+  eval/results/20261019T083508Z-live-6e75bc/report.md.
+
+  How the run was kept frozen
+  - No changes: it ran from commit 7f98e56 with no uncommitted changes and
+    prompt version 9f953ba414f8. I edited no code, prompt or expectations before
+    or during the run.
+  - Expectations checked first: the q01–q13 expected results matched the CSV,
+    and the 333 offline tests passed.
+  - One call per question: there are 18 records with 18 distinct API request IDs
+    and no retries.
+  - Run folder: I ran it into the scratchpad and copied the folder over
+    unchanged. Writing straight into the repo would have recorded the run as
+    coming from a modified tree.
+
+  By question type
+
+  ┌────────────────────────────────┬──────┬──────┬───────────────┐
+  │              Type              │ Pass │ Fail │ Manual review │
+  ├────────────────────────────────┼──────┼──────┼───────────────┤
+  │ Counts (q01–q06, q13)          │ 7    │ 0    │ –             │
+  ├────────────────────────────────┼──────┼──────┼───────────────┤
+  │ Loan amounts (q07–q09)         │ 3    │ 0    │ –             │
+  ├────────────────────────────────┼──────┼──────┼───────────────┤
+  │ Denial reasons (q10–q12)       │ 3    │ 0    │ –             │
+  ├────────────────────────────────┼──────┼──────┼───────────────┤
+  │ Clarification (q14)            │ –    │ 0    │ 1             │
+  ├────────────────────────────────┼──────┼──────┼───────────────┤
+  │ Missing fields (q15)           │ –    │ 0    │ 1             │
+  ├────────────────────────────────┼──────┼──────┼───────────────┤
+  │ Outside coverage (q16, q17)    │ –    │ 0    │ 2             │
+  ├────────────────────────────────┼──────┼──────┼───────────────┤
+  │ Unsupported calculations (q18) │ –    │ 0    │ 1             │
+  └────────────────────────────────┴──────┴──────┴───────────────┘
+
+  - No guessed column mappings: in every pass, each metric column was identified
+    by its name.
+  - Population-sensitive questions: the model overrode the default population
+    for q09 (all records) and q12 (denied preapprovals included). In q12, that
+    put "Credit application incomplete" ahead of "Collateral" by one record.
+  - Usage: the run took 65 s. It used 374 uncached input tokens, 4,776
+    cache-write tokens, 81,192 cache-read tokens and 5,817 output tokens.
+
+  Manual review: the report has a separate table with each reply's exact
+  wording, the check it should meet, and my first reading of it. All five look
+  right to me, but that is a reading for you, not a sign-off.
+
+  Worth knowing
+  - Missing summaries: q12 and q09 have correct rows but no plain-language
+    summary. Summaries currently exist only for loan amounts over originated
+    loans and denials over action_taken 3, so this is a gap in the app, not an
+    evaluation failure.
+  - One sample: this was one run with one sample per question, so it doesn't
+    measure how consistently the model answers correctly.
+
+  What's saved: the run folder has records.jsonl, summary.json, console.txt and
+  report.md. The records hold each question's SQL, raw reply, populations,
+  latency, token usage and request ID. The only data rows are the aggregated
+  query results. The API key appears in none of the files, and there are no
+  other key-like strings either. eval/results/ isn't gitignored, but I haven't
+  committed it.
+
+❯ <ide_opened_file>The user opened the file
+  /Users/azizzeynalli/hmda-text-to-sql/docs/architecture.md in the IDE. This
+  may or may not be related to the current task.</ide_opened_file>
+
+❯ check this diagram , is there's something i missed about implementation? i
+  want to keep it simple. link it from the README. no changes to code
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I compared the diagram with the pipeline code. It's accurate. Nothing in it is
+  wrong, just a few things left out or worth stating, plus two typos in the
+  text.
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+⏺ I'll keep the diagram unchanged but tighten the paragraph below it—fixing two
+  typos and adding the two design guarantees it doesn't convey (one model call
+  per question, and numbers sourced only from query results)—then add the README
+  link.
+
+⏺ Update(docs/architecture.md)
+  ⎿  Added 1 line, removed 1 line
+      15      Response --> Eval
+      16  ```
+      17  
+      18 -FastAPI serves the built React interface. The model receives sc
+         -hema descriptions and domain rules. Accepted queries execute th
+         -rough restricted DuckDB connections, execution failures return 
+         -errors. A validated loader builds DuckDB from the original CSV 
+         -and preservs all rows. Evaluation compares pipeline results wit
+         -h independent CSV-based reference calculations.                
+      18   No newline at end of file
+      19 +FastAPI serves the built React interface. The model receives sc
+         +hema descriptions and domain rules, and each question gets exac
+         +tly one model call, with no retries. Accepted queries execute t
+         +hrough restricted DuckDB connections; execution failures return
+         + errors. Every number shown comes from the executed query: summ
+         +aries are written by code from the result rows, not by the mode
+         +l. A validated loader builds DuckDB from the original CSV and p
+         +reserves all rows. Evaluation compares pipeline results with in
+         +dependent CSV-based reference calculations.                    
+      20   No newline at end of file
+
+⏺ Update(README.md)
+  ⎿  Added 2 lines
+      1  # hmda-text-to-sql
+      2  Converts natural language questions into SQL over a subset of HM
+         DA data, checks each query against the schema before running it,
+          and returns the result rows with a short written answer.
+      3  
+      4 +See [docs/architecture.md](docs/architecture.md) for an overview
+        + diagram.                                                       
+      5 +                                                                
+      6  ## Current status
+      7  Implemented:
+      8  - data profiling
+
+⏺ The diagram matches the implementation, so I left it unchanged. In
+  docs/architecture.md I only edited the paragraph under it, and README.md now
+  links to the doc right after the intro. No code was changed.
+
+  Changes to the paragraph:
+  - Typos: "preservs" is now "preserves", and the comma splice before "execution
+    failures return errors" is now a semicolon.
+  - One call per question: I added that each question gets exactly one model
+    call, with no retries. It's a core design choice, and the evaluation report
+    relies on it.
+  - Where numbers come from: I added that every number comes from the executed
+    query, and that summaries are written by code from the result rows, not by
+    the model. That's the main reason answers can be trusted, and the "summary"
+    in the Response box could otherwise read as model-written.
+
+  Not shown in the diagram. I'd leave all of these out to keep it simple; each
+  is documented elsewhere:
+  - Request log: API requests are written to data/logs/requests.jsonl, and
+    evaluation runs save their own records.
+  - scripts/ask.py: a third caller of the pipeline, alongside the API and the
+    evaluation runner.
+  - Concurrency limit: the API rejects extra requests with a 503 before they
+    reach the pipeline.
+  - CSV → DuckDB build: an offline step, which the paragraph already covers.
+
+  If you want just one of these in the diagram, I'd pick the build step as a
+  dashed edge CSV -.->|build_db.py| DB. It makes clear where DuckDB's data comes
+  from.
+
+  There's an untracked manual-review.md in the results folder that I didn't
+  create, so I left it alone. Nothing is committed.

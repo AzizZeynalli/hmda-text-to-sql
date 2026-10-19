@@ -1,6 +1,8 @@
 # hmda-text-to-sql
 Converts natural language questions into SQL over a subset of HMDA data, checks each query against the schema before running it, and returns the result rows with a short written answer.
 
+See [docs/architecture.md](docs/architecture.md) for an overview diagram.
+
 ## Current status
 Implemented:
 - data profiling

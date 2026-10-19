@@ -33,7 +33,7 @@ Limits of the resource controls (see docs/sql-guard.md for detail):
   resource controls bound that.
 - The validator checks the query with sqlglot, but DuckDB executes the original text. If the two
   parsers ever disagree, layer 1 still applies, but it does not block everything the validator does.
-- There is no limit on how many queries run at once; the API layer must add that.
+- The guard does not limit how many queries run at once; backend/api.py does (per process).
 """
 import re
 import threading

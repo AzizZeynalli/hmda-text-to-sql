@@ -114,8 +114,11 @@ work before a multi-user deployment.
 - **Two parsers.** sqlglot validates the query, but DuckDB executes the original text. If the two
   ever interpret a query differently, layer 1 still applies, but it does not block everything the
   validator does. Anything sqlglot cannot parse is rejected.
-- **No concurrency limit.** Nothing caps how many queries run at once; the API layer must add
-  that, along with request rate limits.
+- **Concurrency is limited by the API, not the guard.** The guard itself does not cap how many
+  queries run at once. The API (`backend/api.py`) allows a configurable number of questions in
+  progress at once (default 2) and rejects the rest with HTTP 503. The limit counts whole requests,
+  so it covers the model call as well as the query. It applies to one server process only, and
+  there is no per-client rate limit; `scripts/ask.py` and the evaluation scripts are not limited.
 - **Not a security boundary against local access.** The guard constrains generated SQL. It does
   not protect the database file from other processes or users on the machine.
 

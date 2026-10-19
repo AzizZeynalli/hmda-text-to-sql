@@ -13,9 +13,10 @@ Implemented:
 - live smoke tests for both assignment examples (see docs/llm-smoke-tests.md)
 - plain-language answers for loan amounts by loan type and for denial reasons, written by code from the result rows (`backend/answer_text.py`)
 
+- FastAPI backend (`POST /api/ask`, `GET /api/health`) with a configurable concurrency limit, and offline API tests with a fake model
+
 Will be implemented:
 - Plain-language answers for other result types, and user-facing caveats
-- FastAPI backend
 - React interface
 - Broader question evaluation
 
@@ -55,6 +56,42 @@ Then run:
 
 Live questions require an Anthropic API key and incur API charges.
 
+## Start the API server
+
+Requires the database and `.env` (see above). The server will not start without them.
+
+```bash
+.venv/bin/python scripts/serve.py
+```
+
+It listens on `http://127.0.0.1:8000` (change with `--host` and `--port`). Keep it on localhost: anyone who can reach the server can spend your API key.
+
+Check that it is up, without a model call:
+
+```bash
+curl http://127.0.0.1:8000/api/health
+```
+
+Ask a question (one live API call, charged):
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/ask \
+  -H 'Content-Type: application/json' \
+  -d '{"question": "What is the average loan amount by loan type?"}'
+```
+
+The response holds the status, the SQL, the model's explanation and assumptions, the verified population, the columns and rows from the executed query, and the summary text where one exists. Clarifications, refusals, rejected SQL and model errors also come back as HTTP 200, with `status` and `error` saying what happened. Invalid questions (empty, or over 2,000 characters) get HTTP 422. Requests are recorded in `data/logs/requests.jsonl`, as with `scripts/ask.py`. Interactive API docs are at `http://127.0.0.1:8000/docs`.
+
+**Concurrency limit.** At most 2 questions are processed at once by default; a request over the limit gets HTTP 503 with a `Retry-After` header and makes no model call. Change it with:
+
+```bash
+.venv/bin/python scripts/serve.py --max-concurrent-requests 1
+# or
+HMDA_MAX_CONCURRENT_REQUESTS=1 .venv/bin/python scripts/serve.py
+```
+
+The flag takes precedence over the environment variable. See `docs/decisions.md` for why.
+
 ## Check the SQL against independent reference values
 
 ```bash
@@ -65,8 +102,27 @@ Runs the baseline SQL for "average loan amount by loan type" (originated loans o
 
 ## Run the tests
 
+Run the full suite from the repository root:
+
 ```bash
 .venv/bin/python -m pytest
 ```
 
-Requires the database (`scripts/build_db.py`) and the raw CSV. The tests cover the SQL guard: allowed and rejected queries, the connection's own protections with the validator bypassed, the timeout, row truncation and error messages. See `docs/sql-guard.md` for what the guard enforces and the limits of its resource controls.
+Run one file, for example only the API tests:
+
+```bash
+.venv/bin/python -m pytest tests/test_api.py
+```
+
+The whole suite runs offline: it uses a fake model, needs no API key and makes no API calls (the live smoke tests in `docs/llm-smoke-tests.md` are run by hand with `scripts/ask.py`). It requires the database (`scripts/build_db.py`) and the raw CSV; tests that need the database are skipped if it is missing.
+
+| File | Covers |
+| --- | --- |
+| `tests/test_sql_guard.py` | allowed and rejected queries, the connection's own protections with the validator bypassed, the timeout, row truncation and error messages |
+| `tests/test_population.py` | reading the population from the SQL |
+| `tests/test_prompt.py` | the system prompt and its schema descriptions |
+| `tests/test_pipeline.py` | the pipeline end to end with a fake model, checked against the reference values |
+| `tests/test_answer_text.py` | summaries written from result rows |
+| `tests/test_api.py` | the HTTP API: response for each status, input validation, the concurrency limit (503, slots freed after errors), JSON-safe numbers, and the startup wiring in `scripts/serve.py` |
+
+See `docs/sql-guard.md` for what the guard enforces and the limits of its resource controls.

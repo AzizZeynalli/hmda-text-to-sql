@@ -1,0 +1,1010 @@
+
+❯ <ide_opened_file>The user opened the file
+  /Users/azizzeynalli/hmda-text-to-sql/backend/api.py in the IDE. This may or
+  may not be related to the current task.</ide_opened_file>
+
+❯ read README, docs/decisions.md, backend/pipeline.py and scripts/ask.py. then
+  review my starter backend/api.py and explain any issues before changing it.
+  after that wire startup using the existing setup. add a configurable
+  concurrency limit (i know our mvp is now for single-user, but anyway we can
+  protect API cost and duckdb resources) and offline API tests with a fake
+  model. keep domain logic in the pipeline.also document how to start the
+  server and run the full test suite. do not perform live API calls , and do
+  not yet write UI
+
+⏺ I'll start by reading the requested files.
+
+  Ran 4 shell commands (ctrl+o to expand)
+
+⏺ Now the supporting modules the API depends on — thread safety of the guard and
+  recorder matters here.
+
+  Read 1 file, ran 1 shell command (ctrl+o to expand)
+
+⏺ I have what I need to review. One thing to check before writing anything:
+  FastAPI and uvicorn aren't in the venv or requirements.txt. Let me see what's
+  available.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I'll install the latest FastAPI and uvicorn into the venv and check what
+  Starlette's TestClient needs.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ TestClient works with the httpx2 already in the venv. Here's the baseline
+  before I change anything:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+⏺ Review is done, and one suspected issue is confirmed: an allowed query like
+  SELECT 0.0/0.0 returns NaN, and FastAPI's JSON response can't encode it. Here
+  are the issues in backend/api.py before I change anything:
+
+  Problems in the starter
+
+  1. Nothing starts it. create_app needs guard/model/context, but nothing builds
+     them, and from pipeline import … only works with backend/ on sys.path (the
+     same flat-import style as the rest of backend/). FastAPI and uvicorn are
+     also missing from requirements.txt.
+  2. No concurrency limit. sql_guard.py and docs/sql-guard.md both say the API
+     layer has to add one. A sync handler runs in FastAPI's thread pool (about
+     40 threads), so many requests could each make a paid model call and run
+     DuckDB queries that share one 1 GB / 4-thread instance.
+  3. Explanation and assumptions are dropped. For SQL replies, the response
+     leaves out explanation, assumptions and the declared population. The prompt
+     tells the model these are shown to the user so they can see the defaults
+     applied (for example "originated loans only").
+  4. Non-finite floats crash the response. 0.0/0.0 or TRY_CAST('inf' AS DOUBLE)
+     pass the guard, but the result can't be turned into JSON. The user gets a
+     500 after the model call has already been paid for and logged as
+     "answered".
+  5. Two kinds of 422. A blank-after-trim question gets a hand-made
+     HTTPException with a string detail. Every other validation error uses
+     Pydantic's list format. Trimming inside the field constraint gives one
+     format.
+  6. No response schema, and row_limit is missing. Without a response model
+     there's no OpenAPI contract for the UI, and truncated: true doesn't say
+     where the rows were cut off.
+  7. Request log writes can mix. Once requests run at the same time,
+     JsonlRecorder appends from several threads with no lock, so long raw_reply
+     lines could interleave.
+
+  Not changing (noted for later)
+  - HTTP 200 for every pipeline outcome (model_error, sql_rejected, …). These
+    are domain results the UI should show, and status carries them. Only invalid
+    input (422), busy (503) and unexpected errors (500) use other codes.
+  - If an unexpected exception happens (for example, DuckDB fails to open a
+    connection in guard.run, which is outside its try), the user gets a plain
+    500 and nothing is recorded. That's pipeline behaviour, so I'm leaving it.
+
+  Now implementing.
+
+⏺ Write(backend/api.py)
+  ⎿  Added 130 lines, removed 54 lines
+        1 -from dataclasses import asdict                                
+        1 +"""HTTP layer over the pipeline: one POST /api/ask per questio
+          +n, plus a health check.                                       
+        2  
+        3 +Only transport concerns live here: input validation, the concu
+          +rrency limit and turning a                                    
+        4 +PipelineResult into JSON. Statuses, population rules, summarie
+          +s and error categories all come                               
+        5 +from the pipeline unchanged.                                  
+        6 +                                                              
+        7 +Every pipeline outcome (answered, clarification, refused, sql_
+          +rejected, model_error, ...) is                                
+        8 +returned with HTTP 200 and its status in the body, because the
+          + UI shows each of them. Other codes:                          
+        9 +422 for an invalid question, 503 when the concurrency limit is
+          + reached, 500 for unexpected errors.                          
+       10 +                                                              
+       11 +The concurrency limit counts whole requests (the model call an
+          +d the query), so it caps both                                 
+       12 +parallel API spend and parallel DuckDB queries, which share on
+          +e database instance's memory and                              
+       13 +thread settings. A request over the limit is rejected at once 
+          +rather than queued.                                           
+       14 +                                                              
+       15 +Startup wiring (database, prompt, live model, request log) is 
+          +in scripts/serve.py.                                          
+       16 +"""                                                           
+       17 +import math                                                   
+       18 +import threading                                              
+       19 +from typing import Annotated                                  
+       20 +                                                              
+       21  from fastapi import FastAPI, HTTPException
+        4 -from pydantic import BaseModel, Field                         
+       22 +from pydantic import BaseModel, StringConstraints             
+       23  
+       24  from pipeline import answer_question
+       25  
+       26 +MAX_QUESTION_LENGTH = 2000                                    
+       27 +DEFAULT_MAX_CONCURRENT_REQUESTS = 2                           
+       28 +BUSY_RETRY_AFTER_SECONDS = 5                                  
+       29  
+       30 +Question = Annotated[str, StringConstraints(strip_whitespace=T
+          +rue, min_length=1,                                            
+       31 +                                            max_length=MAX_QUE
+          +STION_LENGTH)]                                                
+       32 +                                                              
+       33 +                                                              
+       34  class AskRequest(BaseModel):
+       10 -    question: str = Field(min_length=1, max_length=2000)      
+       35 +    question: Question                                        
+       36  
+       37  
+       13 -def create_app(*, guard, model, context, recorder=None):      
+       14 -    app = FastAPI(title="HMDA Text-to-SQL")                   
+       38 +class PopulationOut(BaseModel):                               
+       39 +    scope: str                                                
+       40 +    codes: list[int]                                          
+       41  
+       16 -    @app.post("/api/ask")                                     
+       17 -    def ask(request: AskRequest):                             
+       18 -        question = request.question.strip()                   
+       42  
+       20 -        if not question:                                      
+       21 -            raise HTTPException(                              
+       22 -                status_code=422,                              
+       23 -                detail="Please enter a question.",            
+       24 -            )                                                 
+       43 +class ClarificationOut(BaseModel):                            
+       44 +    question: str                                             
+       45 +    options: list[str]                                        
+       46  
+       26 -        result = answer_question(                             
+       27 -            question,                                         
+       28 -            guard=guard,                                      
+       29 -            model=model,                                      
+       30 -            context=context,                                  
+       31 -            recorder=recorder,                                
+       32 -        )                                                     
+       47  
+       34 -        query_result = result.result                          
+       48 +class RefusalOut(BaseModel):                                  
+       49 +    reason: str                                               
+       50 +    message: str                                              
+       51  
+       36 -        clarification = None                                  
+       37 -        refusal = None                                        
+       52  
+       39 -        if result.status == "clarification":                  
+       40 -            clarification = asdict(result.reply)              
+       41 -        elif result.status == "refused":                      
+       42 -            refusal = asdict(result.reply)                    
+       53 +class ErrorOut(BaseModel):                                    
+       54 +    stage: str                                                
+       55 +    category: str                                             
+       56 +    message: str                                              
+       57  
+       44 -        return {                                              
+       45 -            "id": result.id,                                  
+       46 -            "status": result.status,                          
+       47 -            "answer_text": result.answer_text,                
+       48 -            "answer_note": result.answer_note,                
+       49 -            "sql": result.sql,                                
+       50 -            "columns": (                                      
+       51 -                query_result.columns if query_result is not No
+          -ne else []                                                    
+       52 -            ),                                                
+       53 -            "rows": (                                         
+       54 -                query_result.rows if query_result is not None 
+          -else []                                                       
+       55 -            ),                                                
+       56 -            "truncated": (                                    
+       57 -                query_result.truncated if query_result is not 
+          -None else False                                               
+       58 -            ),                                                
+       59 -            "population": (                                   
+       60 -                asdict(result.population)                     
+       61 -                if result.population is not None              
+       62 -                else None                                     
+       63 -            ),                                                
+       64 -            "clarification": clarification,                   
+       65 -            "refusal": refusal,                               
+       66 -            "error": (                                        
+       67 -                asdict(result.error) if result.error is not No
+          -ne else None                                                  
+       68 -            ),                                                
+       69 -        }                                                     
+       58  
+       71 -    return app                                                
+       59   No newline at end of file
+       60 +class AskResponse(BaseModel):                                 
+       61 +    id: str                                                   
+       62 +    status: str                                               
+       63 +    answer_text: str | None                                   
+       64 +    answer_note: str | None                                   
+       65 +    sql: str | None                                           
+       66 +    explanation: str | None                                   
+       67 +    assumptions: list[str]                                    
+       68 +    declared_population: PopulationOut | None                 
+       69 +    population: PopulationOut | None                          
+       70 +    columns: list[str]                                        
+       71 +    rows: list[list]                                          
+       72 +    truncated: bool                                           
+       73 +    row_limit: int | None                                     
+       74 +    clarification: ClarificationOut | None                    
+       75 +    refusal: RefusalOut | None                                
+       76 +    error: ErrorOut | None                                    
+       77 +                                                              
+       78 +                                                              
+       79 +def _json_value(value):                                       
+       80 +    """NaN and infinities (e.g. from 0.0/0.0) are not valid JS
+          +ON; send them as strings."""                                  
+       81 +    if isinstance(value, float) and not math.isfinite(value): 
+       82 +        return "NaN" if math.isnan(value) else ("Infinity" if 
+          +value > 0 else "-Infinity")                                   
+       83 +    return value                                              
+       84 +                                                              
+       85 +                                                              
+       86 +def _population(population):                                  
+       87 +    return None if population is None else PopulationOut(scope
+          +=population.scope, codes=list(population.codes))              
+       88 +                                                              
+       89 +                                                              
+       90 +def to_response(result):                                      
+       91 +    reply = result.reply                                      
+       92 +    kind = getattr(reply, "kind", None)                       
+       93 +    rows = result.result                                      
+       94 +    error = result.error                                      
+       95 +    return AskResponse(                                       
+       96 +        id=result.id,                                         
+       97 +        status=result.status,                                 
+       98 +        answer_text=result.answer_text,                       
+       99 +        answer_note=result.answer_note,                       
+      100 +        sql=result.sql,                                       
+      101 +        explanation=reply.explanation if kind == "sql" else No
+          +ne,                                                           
+      102 +        assumptions=list(reply.assumptions) if kind == "sql" e
+          +lse [],                                                       
+      103 +        declared_population=_population(reply.population) if k
+          +ind == "sql" else None,                                       
+      104 +        population=_population(result.population),            
+      105 +        columns=rows.columns if rows is not None else [],     
+      106 +        rows=[[_json_value(v) for v in row] for row in rows.ro
+          +ws] if rows is not None else [],                              
+      107 +        truncated=rows.truncated if rows is not None else Fals
+          +e,                                                            
+      108 +        row_limit=rows.row_limit if rows is not None else None
+          +,                                                             
+      109 +        clarification=(ClarificationOut(question=reply.questio
+          +n, options=list(reply.options))                               
+      110 +                       if kind == "clarification" else None), 
+      111 +        refusal=RefusalOut(reason=reply.reason, message=reply.
+          +message) if kind == "refusal" else None,                      
+      112 +        error=None if error is None else ErrorOut(stage=error.
+          +stage, category=error.category,                               
+      113 +                                                  message=erro
+          +r.message),                                                   
+      114 +    )                                                         
+      115 +                                                              
+      116 +                                                              
+      117 +def create_app(*, guard, model, context, recorder=None,       
+      118 +               max_concurrent_requests=DEFAULT_MAX_CONCURRENT_
+          +REQUESTS):                                                    
+      119 +    if max_concurrent_requests < 1:                           
+      120 +        raise ValueError("max_concurrent_requests must be at l
+          +east 1")                                                      
+      121 +    slots = threading.BoundedSemaphore(max_concurrent_requests
+          +)                                                             
+      122 +                                                              
+      123 +    app = FastAPI(title="HMDA Text-to-SQL")                   
+      124 +                                                              
+      125 +    @app.get("/api/health")                                   
+      126 +    def health():                                             
+      127 +        # No model call and no query: safe to poll.           
+      128 +        return {"status": "ok", "model": model.name, "prompt_v
+          +ersion": context.version,                                     
+      129 +                "max_concurrent_requests": max_concurrent_requ
+          +ests}                                                         
+      130 +                                                              
+      131 +    # A plain def runs in FastAPI's thread pool, so the blocki
+          +ng model call and query do not                                
+      132 +    # stall the event loop.                                   
+      133 +    @app.post("/api/ask", response_model=AskResponse)         
+      134 +    def ask(request: AskRequest):                             
+      135 +        if not slots.acquire(blocking=False):                 
+      136 +            raise HTTPException(                              
+      137 +                status_code=503,                              
+      138 +                detail="The server is busy with other question
+          +s. Please try again shortly.",                                
+      139 +                headers={"Retry-After": str(BUSY_RETRY_AFTER_S
+          +ECONDS)},                                                     
+      140 +            )                                                 
+      141 +        try:                                                  
+      142 +            result = answer_question(request.question, guard=g
+          +uard, model=model,                                            
+      143 +                                     context=context, recorder
+          +=recorder)                                                    
+      144 +        finally:                                              
+      145 +            slots.release()                                   
+      146 +        return to_response(result)                            
+      147 +                                                              
+      148 +    return app                                                
+
+⏺ Now the recorder lock and the startup script:
+
+⏺ Bash(cd /Users/azizzeynalli/hmda-text-to-sql && .venv/bin/python - <<'EOF'
+      from pathlib import Path…)
+  ⎿  Updated backend/request_log.py (+10 -3)
+       3  Records hold the question, the model's raw reply, the SQL, each
+           check's outcome and result metadata
+       4  (columns, row count, truncation), but not the result rows. They
+           never hold the API key. The
+       5  default file is under data/, which is not committed.
+       6 +                                                               
+       7 +JsonlRecorder is safe to share between threads (the API handles
+         + requests concurrently): each                                  
+       8 +record is written as one line under a lock, so lines never inte
+         +rleave.                                                        
+       9  """
+      10  import json
+      11 +import threading                                               
+      12  from pathlib import Path
+      13  
+      14  DEFAULT_LOG_PATH = Path(__file__).resolve().parent.parent / "da
+          ta" / "logs" / "requests.jsonl"
+     ...
+      17  class JsonlRecorder:
+      18      def __init__(self, path=DEFAULT_LOG_PATH):
+      19          self.path = Path(path)
+      20 +        self._lock = threading.Lock()                          
+      21  
+      22      def record(self, entry):
+      18 -        self.path.parent.mkdir(parents=True, exist_ok=True)    
+      19 -        with open(self.path, "a", encoding="utf-8") as file:   
+      20 -            file.write(json.dumps(entry, default=str) + "\n")  
+      23 +        line = json.dumps(entry, default=str) + "\n"           
+      24 +        with self._lock:                                       
+      25 +            self.path.parent.mkdir(parents=True, exist_ok=True)
+      26 +            with open(self.path, "a", encoding="utf-8") as file
+         +:                                                              
+      27 +                file.write(line)                               
+      28  
+      29  
+      30  class MemoryRecorder:
+
+⏺ Now the startup script. It follows scripts/ask.py (same sys.path setup,
+  SqlGuard(DB_PATH), build_prompt_context, AnthropicModel, JsonlRecorder) and
+  adds the limit setting:
+
+⏺ Write(scripts/serve.py)
+  ⎿  Wrote 94 lines to scripts/serve.py
+       1 """Start the API server with the live model (each question is on
+       2
+         ort 8000] [--max-concurrent-requests N]
+       4
+         a/hmda.duckdb, the prompt context,
+         logs/requests.jsonl. Startup
+         I key is missing.
+       8
+         or 2 when that is not set.
+          it can spend the API key.
+     … +102 lines (ctrl+o to expand)
+
+⏺ Now the offline API tests. They use FakeModel for scripted replies and a
+  blocking fake model to hold a slot open, so the limit can be tested without
+  sleeping or timing guesses:
+
+⏺ Write(tests/test_api.py)
+  ⎿  Wrote 271 lines to tests/test_api.py
+       1 """Tests for backend/api.py and scripts/serve.py, offline with F
+         akeModel (no API key, no API calls).
+       2
+       3 Need data/hmda.duckdb (scripts/build_db.py).
+       4 """
+       6 from concurrent.futures import ThreadPoolExecutor
+       7 from pathlib import Path
+       8
+       9 import pytest
+      10 from fastapi.testclient import TestClient
+     … +327 lines (ctrl+o to expand)
+
+⏺ A couple of those asserts came out convoluted; cleaning them up before
+  running:
+
+⏺ Bash(.venv/bin/python - <<'EOF'
+      from pathlib import Path…)
+  ⎿  Updated tests/test_api.py (+5 -7)
+      2  
+      3  Need data/hmda.duckdb (scripts/build_db.py).
+      4  """
+      5 +import json                                                     
+      6  import threading
+      7  from concurrent.futures import ThreadPoolExecutor
+      8  from pathlib import Path
+     ...
+      120  def test_refusal(guard, context):
+      121      body = post(make_client(guard, context, FakeModel({QUESTIO
+           N: REFUSAL}))).json()
+      122      assert body["status"] == "refused"
+      122 -    assert body["refusal"] == REFUSAL["reply"] | {} if False e
+          -lse {                                                         
+      123 -        "reason": "outside_coverage", "message": REFUSAL["repl
+          -y"]["message"]}                                               
+      123 +    assert body["refusal"] == {"reason": "outside_coverage", "
+          +message": REFUSAL["reply"]["message"]}                        
+      124      assert body["sql"] is None and body["clarification"] is No
+           ne
+      125  
+      126  
+     ...
+      145  def test_non_finite_numbers_are_sent_as_strings(guard, context
+           ):
+      146      sql = ("SELECT 0.0 / 0.0 AS not_a_number, TRY_CAST('inf' A
+           S DOUBLE) AS high, "
+      147             "TRY_CAST('-inf' AS DOUBLE) AS low, 1.5 AS normal")
+      148 -    response = post(make_client(guard, context, FakeModel({QUE
+          -STION: sql_reply(sql, codes=())                               
+      149 -                                                           | {
+          -"reply": sql_reply(sql)["reply"]                              
+      150 -                                                              
+          -| {"population": {"scope": "none",                            
+      151 -                                                              
+          -                  "action_taken": []}}}})))                   
+      148 +    reply = sql_reply(sql)                                    
+      149 +    reply["reply"]["population"] = {"scope": "none", "action_t
+          +aken": []}                                                    
+      150 +    response = post(make_client(guard, context, FakeModel({QUE
+          +STION: reply})))                                              
+      151      assert response.status_code == 200
+      152      body = response.json()
+      153      assert body["status"] == "answered"
+     ...
+      237      entries = [{"id": i, "raw_reply": str(i) * 50_000} for i i
+           n range(20)]
+      238      with ThreadPoolExecutor(max_workers=8) as pool:
+      239          list(pool.map(recorder.record, entries))
+      241 -    import json                                               
+      240      lines = (tmp_path / "requests.jsonl").read_text(encoding="
+           utf-8").splitlines()
+      241      assert sorted(json.loads(line)["id"] for line in lines) ==
+            list(range(20))
+      242  
+
+⏺ Found two issues: Decimals are being serialized as strings instead of numbers,
+  so I'll fix _json_value to convert them like FastAPI's encoder does; and one
+  test expects a summary that the baseline SQL never produces, which I'm now
+  investigating.
+
+  Searched for 1 pattern, ran 2 shell commands (ctrl+o to expand)
+
+⏺ I'll reuse the pipeline tests' SQL with matching summary column names for the
+  answered test, adding a case for an answered query without a summary to verify
+  answer_note passes through—then I'll tackle the Decimal fix.
+
+  Read 1 file (ctrl+o to expand)
+
+⏺ Bash(.venv/bin/python - <<'EOF'
+      from pathlib import Path…)
+  ⎿  Updated backend/api.py (+11 -1)
+      16  """
+      17  import math
+      18  import threading
+      19 +from decimal import Decimal                                    
+      20  from typing import Annotated
+      21  
+      22  from fastapi import FastAPI, HTTPException
+     ...
+      77  
+      78  
+      79  def _json_value(value):
+      79 -    """NaN and infinities (e.g. from 0.0/0.0) are not valid JSO
+         -N; send them as strings."""                                    
+      80 +    """One result cell as a JSON-safe value.                   
+      81 +                                                               
+      82 +    NaN and infinities (e.g. from 0.0/0.0) are not valid JSON, 
+         +so they are sent as strings.                                   
+      83 +    Decimals (e.g. from SUM or ROUND over DECIMAL) would be sen
+         +t as strings by Pydantic; they are                             
+      84 +    sent as numbers instead, as FastAPI's own encoder does: int
+         + when whole, otherwise float.                                  
+      85 +    """                                                        
+      86 +    if isinstance(value, Decimal):                             
+      87 +        if not value.is_finite():                              
+      88 +            return "NaN" if value.is_nan() else ("Infinity" if 
+         +value > 0 else "-Infinity")                                    
+      89 +        value = int(value) if value == value.to_integral_value(
+         +) else float(value)                                            
+      90      if isinstance(value, float) and not math.isfinite(value):
+      91          return "NaN" if math.isnan(value) else ("Infinity" if v
+          alue > 0 else "-Infinity")
+      92      return value
+  ⎿  Updated tests/test_api.py (+26 -7)
+       82  
+       83  # --- Responses for each pipeline outcome --------------------
+           -------------------------------
+       84  
+       85 +# Column names match the loan-amount summary (same SQL as test
+          +s/test_pipeline.py).                                          
+       86 +LOAN_SUMMARY_SQL = """                                        
+       87 +SELECT lt.label AS loan_type, a.loan_type AS loan_type_code, A
+          +VG(a.loan_amount) AS mean_loan_amount,                        
+       88 +       MEDIAN(a.loan_amount) AS median_loan_amount, COUNT(*) A
+          +S record_count                                                
+       89 +FROM applications a JOIN loan_type_labels lt ON lt.code = a.lo
+          +an_type                                                       
+       90 +WHERE a.action_taken = 1 GROUP BY lt.label, a.loan_type ORDER 
+          +BY a.loan_type                                                
+       91 +"""                                                           
+       92 +                                                              
+       93 +                                                              
+       94  def test_answered_question_returns_rows_sql_and_assumptions(gu
+           ard, context):
+       86 -    model = FakeModel({QUESTION: sql_reply(baseline.AVERAGE_LO
+          -AN_AMOUNT_SQL)})                                              
+       95 +    model = FakeModel({QUESTION: sql_reply(LOAN_SUMMARY_SQL)})
+       96      recorder = MemoryRecorder()
+       97      response = post(make_client(guard, context, model, recorde
+           r))
+       98  
+       99      assert response.status_code == 200
+      100      body = response.json()
+      101      assert body["status"] == "answered" and body["error"] is N
+           one
+       93 -    assert body["sql"] == baseline.AVERAGE_LOAN_AMOUNT_SQL    
+      102 +    assert body["sql"] == LOAN_SUMMARY_SQL                    
+      103      assert body["explanation"] == "Average and median loan amo
+           unt for each loan type."
+      104      assert body["assumptions"] == ["Only originated loans (act
+           ion_taken = 1)."]
+      105      assert body["declared_population"] == body["population"] =
+           = {"scope": "codes", "codes": [1]}
+       97 -    assert body["answer_text"] and body["answer_note"] is None
+      106 +    assert body["answer_text"].startswith("Record scope: origi
+          +nated loans") and body["answer_note"] is None                 
+      107      assert body["truncated"] is False and body["row_limit"] ==
+            guard.limits.max_rows
+      108      assert body["clarification"] is None and body["refusal"] i
+           s None
+      109  
+      110      # The rows are the executed result, unchanged.
+      102 -    expected = guard.validate_and_run(baseline.AVERAGE_LOAN_AM
+          -OUNT_SQL)                                                     
+      111 +    expected = guard.validate_and_run(LOAN_SUMMARY_SQL)       
+      112      assert body["columns"] == expected.columns
+      113      assert body["rows"] == [list(row) for row in expected.rows
+           ]
+      114  
+     ...
+      116      assert [entry["id"] for entry in recorder.entries] == [bod
+           y["id"]]
+      117  
+      118  
+     … 32 more lines (ctrl+o to expand)
+
+⏺ All 28 pass. Next I'll repeat the concurrency tests to check for flakiness and
+  run the full suite:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The concurrency tests passed all 30 runs, and the full suite is at 284
+  passing. Next I'll start the real server and hit only /api/health, which makes
+  no model call, to check the startup wiring:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The server starts, reports the limit, rejects blank input with the standard
+  422, and exits with a clear message on bad config. Now docs and requirements:
+⏺ Bash(sed -i '' 's/    print(f"Max concurrent requests: {limit}")/
+      print(f"Max concurrent requests: {limit}", flush=True)/' scripts/serve.py
+      && grep -n "flush" scr…)
+  ⎿  Updated scripts/serve.py (+1 -1)
+      85  
+      86      import uvicorn
+      87  
+      88 -    print(f"Max concurrent requests: {limit}")                 
+      88 +    print(f"Max concurrent requests: {limit}", flush=True)     
+      89      uvicorn.run(app, host=args.host, port=args.port)
+      90      return 0
+      91  
+
+⏺ Now the doc and requirements edits:
+
+⏺ Bash(.venv/bin/python - <<'EOF'
+      from pathlib import Path…)
+  ⎿  Updated README.md (+58 -2)
+      13  - live smoke tests for both assignment examples (see docs/llm-s
+          moke-tests.md)
+      14  - plain-language answers for loan amounts by loan type and for 
+          denial reasons, written by code from the result rows (`backend/
+          answer_text.py`)
+      15  
+      16 +- FastAPI backend (`POST /api/ask`, `GET /api/health`) with a c
+         +onfigurable concurrency limit, and offline API tests with a fak
+         +e model                                                        
+      17 +                                                               
+      18  Will be implemented:
+      19  - Plain-language answers for other result types, and user-facin
+          g caveats
+      18 -- FastAPI backend                                              
+      20  - React interface
+      21  - Broader question evaluation
+      22  
+     ...
+      56  
+      57  Live questions require an Anthropic API key and incur API charg
+          es.
+      58  
+      59 +## Start the API server                                        
+      60 +                                                               
+      61 +Requires the database and `.env` (see above). The server will n
+         +ot start without them.                                         
+      62 +                                                               
+      63 +```bash                                                        
+      64 +.venv/bin/python scripts/serve.py                              
+      65 +```                                                            
+      66 +                                                               
+      67 +It listens on `http://127.0.0.1:8000` (change with `--host` and
+         + `--port`). Keep it on localhost: anyone who can reach the serv
+         +er can spend your API key.                                     
+      68 +                                                               
+      69 +Check that it is up, without a model call:                     
+      70 +                                                               
+      71 +```bash                                                        
+      72 +curl http://127.0.0.1:8000/api/health                          
+      73 +```                                                            
+      74 +                                                               
+      75 +Ask a question (one live API call, charged):                   
+      76 +                                                               
+      77 +```bash                                                        
+      78 +curl -X POST http://127.0.0.1:8000/api/ask \                   
+      79 +  -H 'Content-Type: application/json' \                        
+      80 +  -d '{"question": "What is the average loan amount by loan typ
+         +e?"}'                                                          
+      81 +```                                                            
+      82 +                                                               
+      83 +The response holds the status, the SQL, the model's explanation
+         + and assumptions, the verified population, the columns and rows
+         + from the executed query, and the summary text where one exists
+         +. Clarifications, refusals, rejected SQL and model errors also 
+         +come back as HTTP 200, with `status` and `error` saying what ha
+         +ppened. Invalid questions (empty, or over 2,000 characters) get
+         + HTTP 422. Requests are recorded in `data/logs/requests.jsonl`,
+         + as with `scripts/ask.py`. Interactive API docs are at `http://
+         +127.0.0.1:8000/docs`.                                          
+      84 +                                                               
+     … 41 more lines (ctrl+o to expand)
+  ⎿  Updated docs/decisions.md (+17 -0)
+      179  See docs/sql-guard.md for validation rules, configurable execu
+           tion
+      180  limits and their limitations.
+      181  
+      182 +## API: concurrency limit                                     
+      183 +                                                              
+      184 +The MVP is for a single user, but the API still limits how man
+          +y questions are processed at once                             
+      185 +(default 2, set with `--max-concurrent-requests` or `HMDA_MAX_
+          +CONCURRENT_REQUESTS`). Each question                          
+      186 +is a paid model call plus a DuckDB query, and concurrent queri
+          +es share one database instance's                              
+      187 +memory and thread settings, so the limit caps both API spend a
+          +nd database load. A request over                              
+      188 +the limit is rejected straight away with HTTP 503 and `Retry-A
+          +fter` rather than queued: a queued                            
+      189 +request would still cost money later, and the user can simply 
+          +ask again.                                                    
+      190 +                                                              
+      191 +The limit counts whole requests, not just queries. It is per p
+          +rocess and is not a rate limit;                               
+      192 +if this were shared, I'd add per-client rate limits and a spen
+          +ding cap on the API key.                                      
+      193 +                                                              
+      194 +Every pipeline outcome (answered, clarification, refusal, reje
+          +cted SQL, model error) is returned                            
+      195 +with HTTP 200 and its status in the body, because the UI shows
+          + each one. The API only converts the                          
+      196 +pipeline result to JSON; statuses, population checks and summa
+          +ries stay in the pipeline. The                                
+      197 +server listens on 127.0.0.1 by default, since anyone who can r
+          +each it can spend the API key.                                
+      198 +                                                              
+      199  ## Still open
+      200  
+      201  - Plain-language answers and user-facing caveats
+  ⎿  Updated docs/sql-guard.md (+5 -2)
+      114  - **Two parsers.** sqlglot validates the query, but DuckDB exe
+           cutes the original text. If the two
+      115    ever interpret a query differently, layer 1 still applies, b
+           ut it does not block everything the
+      116    validator does. Anything sqlglot cannot parse is rejected.
+      117 -- **No concurrency limit.** Nothing caps how many queries run 
+          -at once; the API layer must add                               
+      118 -  that, along with request rate limits.                       
+      117 +- **Concurrency is limited by the API, not the guard.** The gu
+          +ard itself does not cap how many                              
+      118 +  queries run at once. The API (`backend/api.py`) allows a con
+          +figurable number of questions in                              
+      119 +  progress at once (default 2) and rejects the rest with HTTP 
+          +503. The limit counts whole requests,                         
+      120 +  so it covers the model call as well as the query. It applies
+          + to one server process only, and                              
+      121 +  there is no per-client rate limit; `scripts/ask.py` and the 
+          +evaluation scripts are not limited.                           
+      122  - **Not a security boundary against local access.** The guard 
+           constrains generated SQL. It does
+      123    not protect the database file from other processes or users 
+           on the machine.
+      124  
+  ⎿  Updated requirements.txt (+2 -0)
+      3  anthropic==1.15.0
+      4  python-dotenv==1.2.4
+      5  pytest==9.1.1
+      6 +fastapi==0.146.0                                                
+      7 +uvicorn==0.54.0                                                 
+  ⎿  (timeout 5m)
+
+⏺ I'll also update the matching line in the sql_guard.py docstring, and check
+  the README's "skipped if missing" claim against the other test files:
+
+⏺ Bash(sed -i '' 's/^- There is no limit on how many queries run at once; the
+      API layer must add that\.$/- The guard does not limit how many queries run
+      at once; backe…)
+  ⎿  Updated backend/sql_guard.py (+1 -1)
+      33    resource controls bound that.
+      34  - The validator checks the query with sqlglot, but DuckDB execu
+          tes the original text. If the two
+      35    parsers ever disagree, layer 1 still applies, but it does not
+           block everything the validator does.
+      36 -- There is no limit on how many queries run at once; the API la
+         -yer must add that.                                             
+      36 +- The guard does not limit how many queries run at once; backen
+         +d/api.py does (per process).                                   
+      37  """
+      38  import re
+      39  import threading
+
+⏺ I've rewritten backend/api.py, added a startup script and offline API tests,
+  and documented both. The full suite passes: 284 tests, 28 of them new. No live
+  API calls were made and no UI was written. Nothing is committed yet.
+
+  Fixes to the starter (the issues I listed before changing anything)
+  - Startup: scripts/serve.py builds the app the same way scripts/ask.py does
+    (SqlGuard, build_prompt_context, AnthropicModel, JsonlRecorder). It stops
+    before accepting requests if the database or API key is missing. It listens
+    on 127.0.0.1 by default, since anyone who can reach it can spend your key.
+  - Missing fields: responses now include explanation, assumptions,
+    declared_population and row_limit. They also have a typed response model, so
+    the UI has a clear contract.
+  - NaN crash: a query like 0.0/0.0 passes the guard but made the response fail
+    with a 500. NaN and infinity are now sent as the strings "NaN", "Infinity"
+    and "-Infinity".
+  - Decimals: adding the response model made Pydantic send Decimal values (for
+    example from SUM or ROUND) as strings. They're now numbers again.
+  - One 422 format: blank questions are trimmed and rejected by the field
+    itself, so every invalid input gets the same error format.
+  - Request log: JsonlRecorder now writes under a lock so log lines from
+    concurrent requests can't interleave. This is the only change to an existing
+    backend module apart from a docstring line; no pipeline logic changed.
+
+  Concurrency limit: the default is 2, set with --max-concurrent-requests or
+  HMDA_MAX_CONCURRENT_REQUESTS; the flag wins if both are set. It counts whole
+  requests, so it caps both model spend and DuckDB load. A request over the
+  limit gets a 503 with Retry-After straight away and makes no model call; I
+  chose that over queuing because a queued request still costs money later. The
+  slot is freed even if a request fails unexpectedly. The limit is per process
+  and is not a per-client rate limit.
+
+  Tests (tests/test_api.py):
+  - one test per pipeline outcome
+  - input validation
+  - the 503 path, with a fake model that holds its slot open (passed 30 repeated
+    runs)
+  - slots freed after an error
+  - JSON-safe numbers
+  - the serve.py setup and config parsing
+
+  Docs: the README now covers starting the server (with curl examples) and
+  running the full suite or one file, with a table of what each test file
+  covers. docs/decisions.md has a new API section, and docs/sql-guard.md now
+  says where concurrency is limited.
+
+  I also started the real server and called only /api/health, which makes no
+  model call: it responded correctly, a blank question got a 422, and bad limit
+  values stopped startup with a clear error.
+
+  Things to know:
+  - I installed fastapi==0.146.0 and uvicorn==0.54.0 into .venv and added them
+    to requirements.txt.
+  - Every pipeline outcome returns HTTP 200, with status saying what happened,
+    so the UI can show each one.
+  - If an unexpected exception happens (for example, DuckDB fails to open a
+    connection in guard.run, which is outside its try), the user gets a plain
+    500 and nothing is logged. I left that alone because it's pipeline
+    behaviour.
+
+❯ <ide_opened_file>The user opened the file
+  /Users/azizzeynalli/hmda-text-to-sql/docs/decisions.md in the IDE. This may
+  or may not be related to the current task.</ide_opened_file>
+
+❯ great - now lets run both assignment examples once through the HTTP API using
+  the real model. compare the returned numbers with independent references,
+  and check that 'answer_text' is present and consistent with the rows.
+
+  record the prompt version, status and any differences in
+  docs/llm-smoke-tests.md. keep earlier runs. make only these 2 paid calls (no
+  retries , no fallbacks). if a call fails - report it , do not change code,
+  and do not retry
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+⏺ Each run gets its own explicit command, with no retry logic anywhere. First
+  I'll start the server and confirm it's healthy, which makes no model call:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Paid call 1 of 2:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Paid call 2 of 2:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Both calls are done and the server is stopped; no further model calls from
+  here on. Let me look at the responses and the request log:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Both calls returned answered on the first try. Next I'll compare them with the
+  independent references, which are computed from the raw CSV without DuckDB,
+  the pipeline or the model:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+⏺ Everything checks out—all numbers match the references and trace back to
+  source rows. Now I'll look at what changed between prompt versions
+  d3a2e4539862 and 9f953ba414f8 before finalizing the write-up.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ All checks pass—the only prompt change since run 3 is in domain_rules.md
+  (fixed summary column names, clearer population filter wording), and HEAD
+  matches 9f953ba414f8 since there were no uncommitted changes. Now updating the
+  smoke test doc while keeping runs 1–3 unchanged.
+
+⏺ Bash(.venv/bin/python - <<'EOF'
+      from pathlib import Path…)
+  ⎿  Updated docs/llm-smoke-tests.md (+180 -11)
+      1  # LLM smoke tests (development)
+      2  
+      3 -These are development smoke tests, not a full evaluation. On 202
+        -6-10-18, I made three live requests across the two assignment ex
+        -amples. The denial question was manually rerun after a prompt ch
+        -ange. These runs check the pipeline end to end; they do not esta
+        -blish accuracy on new questions. A proper evaluation needs a lar
+        -ger question set with known answers, including ambiguous and una
+        -nswerable questions, and                                        
+      3 +These are development smoke tests, not a full evaluation. On 202
+        +6-10-18, I made three live requests across the two assignment ex
+        +amples through `scripts/ask.py`. The denial question was manuall
+        +y rerun after a prompt change. Later the same day, I asked each 
+        +question once more through the HTTP API (runs 4 and 5), after th
+        +e plain-language summaries were added. These runs check the pipe
+        +line end to end; they do not establish accuracy on new questions
+        +. A proper evaluation needs a larger question set with known ans
+        +wers, including ambiguous and unanswerable questions, and       
+      4  several runs per question, because the model's replies vary from
+          run to run.
+      5  
+      6  ## Setup
+     ...
+       8  - Model `claude-sonnet-5-5`, effort `medium`, adaptive thinking
+          , structured JSON replies.
+       9  - One model call per request. No automatic retries or fallback 
+          model.
+      10  - Pipeline: `backend/pipeline.py` with the SQL guard (`backend/
+          sql_guard.py`) and the population
+      11 -  check (`backend/population.py`). Run with `scripts/ask.py "<q
+         -uestion>" --save <file>`.                                      
+      11 +  check (`backend/population.py`). Runs 1-3: `scripts/ask.py "<
+         +question>" --save <file>`.                                     
+      12 +  Runs 4-5: `scripts/serve.py`, then one `curl -X POST /api/ask
+         +` per question, with the                                       
+      13 +  response body saved to a file. The API calls the same pipelin
+         +e.                                                             
+      14  - Sources for this document:
+      15    - **Prompt versions, statuses, latencies and token usage:** t
+          he request records in
+      16      `data/logs/requests.jsonl`.
+      15 -  - **Result rows:** the JSON files written by `--save`.       
+      17 +  - **Result rows:** the JSON files written by `--save` (runs 1
+         +-3) and the saved API responses                                
+      18 +    (runs 4-5).                                                
+      19    - **Expected values:** `eval/reference_checks.py`, which comp
+          utes the answers straight from the raw
+      20      CSV with the Python standard library and never uses DuckDB 
+          or the pipeline.
+      21  
+     ...
+      32  | 1 | `1f821700…` | What is the average loan amount by loan typ
+          e? | `e11fb029a83c` | `answered` | 4.8 s | 340 |
+      33  | 2 | `a974937d…` | What were the main denial reasons? | `e11fb
+          029a83c` | `population_unverified` | 7.4 s | 708 |
+      34  | 3 | `c23b24c0…` | What were the main denial reasons? | `d3a2e
+          4539862` | `answered` | 9.8 s | 1,426 |
+      35 +| 4 | `7f9922c8…` | What is the average loan amount by loan typ
+         +e? | `9f953ba414f8` | `answered` | 3.2 s | 319 |               
+      36 +| 5 | `3f084872…` | What were the main denial reasons? | `9f953
+         +ba414f8` | `answered` | 9.2 s | 1,297 |                        
+      37  
+      33 -Runs 1 and 3 match the reference values in every row. Run 2 was
+         - rejected before execution, as                                 
+      34 -designed, and returned no rows.                                
+      38 +Runs 1, 3, 4 and 5 match the reference values in every row. Run
+         + 2 was rejected before execution,                              
+      39 +as designed, and returned no rows. In runs 4 and 5, `answer_tex
+         +t` was present, and every number                               
+      40 +in it matched both the rows and the reference.                 
+      41  
+      42  ## Run 1: average loan amount by loan type (answered)
+      43  
+     ...
+      167  - **Zero rows.** The two statuses with no records still appear
+            as rows with 0, as the rules
+      168    require. Their order relative to each other is arbitrary, si
+           nce they tie at 0.
+      169  
+     … 190 more lines (ctrl+o to expand)
+
+⏺ I made the two paid calls through the HTTP API, one per question. Both came
+  back answered on the first try, so there were no failures and no retries.
+  Every returned number matches the independent references, and so does every
+  number in answer_text.
+
+  ┌─────┬──────────────────┬──────────────┬──────────┬───────────┬──────────┐
+  │ Run │     Question     │   Prompt     │  Status  │  Model    │ Output   │
+  │     │                  │   version    │          │  latency  │  tokens  │
+  ├─────┼──────────────────┼──────────────┼──────────┼───────────┼──────────┤
+  │     │ Average loan     │              │          │           │          │
+  │ 4   │ amount by loan   │ 9f953ba414f8 │ answered │ 3.2 s     │ 319      │
+  │     │ type             │              │          │           │          │
+  ├─────┼──────────────────┼──────────────┼──────────┼───────────┼──────────┤
+  │ 5   │ Main denial      │ 9f953ba414f8 │ answered │ 9.2 s     │ 1,297    │
+  │     │ reasons          │              │          │           │          │
+  └─────┴──────────────────┴──────────────┴──────────┴───────────┴──────────┘
+
+  Results:
+  - Run 4: all four loan types match the reference exactly on counts, medians
+    and means (the means agree to full precision). answer_text is present, and
+    each loan-type line matches both the rows and the reference (means rounded
+    to whole dollars). answer_note is null.
+  - Run 5: all 9 reasons match, in the reference order, along with the 3 status
+    rows (156 / 0 / 0) and the total of 39,848. Records with at least one reason
+    (39,692) plus the 156 exempt make 39,848. answer_text has the total, every
+    reason in row order and all three statuses, and doesn't add up the
+    overlapping reasons.
+  - Differences: none. There are two presentation points, recorded in the doc
+    but not numerical differences:
+    - Run 5's rows include helper columns the model added for sorting
+      (sort_group, sort_count, sort_code). sort_code holds the reason code only
+      in reason rows, so the UI will need to hide these or the prompt will need
+      to fix the column set.
+    - Status and total rows carry raw labels (exempt, total). This is what the
+      rule asks for, and the summary text turns them into readable wording.
+
+  Prompt version: it changed from d3a2e4539862 in run 3 to 9f953ba414f8 because
+  of the earlier domain_rules.md changes in commit 0424667: fixed summary column
+  names and clearer wording for the population rule. There were no uncommitted
+  prompt changes when the server started.
+
+  docs/llm-smoke-tests.md keeps runs 1–3 unchanged. I added runs 4 and 5 to the
+  summary table and gave them their own section, with the prompt changes, SQL,
+  comparison tables, both answer_texts and the observations above. I also
+  updated the closing "what these runs show" section, which still said answer
+  text wasn't implemented.
+
+  The request log now has 5 entries, so only the 2 planned calls were made. The
+  saved responses and the comparison script are outside the repo, as in earlier
+  runs:
+  - /private/tmp/claude-501/-Users-azizzeynalli-hmda-text-to-sql/4bef40f0-d772-4
+    2a8-bc25-509af13b68c5/scratchpad/run4_amounts.json
+  - /private/tmp/claude-501/-Users-azizzeynalli-hmda-text-to-sql/4bef40f0-d772-4
+    2a8-bc25-509af13b68c5/scratchpad/run5_denials.json
+  - /private/tmp/claude-501/-Users-azizzeynalli-hmda-text-to-sql/4bef40f0-d772-4
+    2a8-bc25-509af13b68c5/scratchpad/compare_runs.py
+
+  No code changed in this step. Nothing is committed yet; the API work from
+  before is still uncommitted too.

@@ -179,6 +179,23 @@ rerun are documented in docs/llm-smoke-tests.md.
 See docs/sql-guard.md for validation rules, configurable execution
 limits and their limitations.
 
+## API: concurrency limit
+
+The MVP is for a single user, but the API still limits how many questions are processed at once
+(default 2, set with `--max-concurrent-requests` or `HMDA_MAX_CONCURRENT_REQUESTS`). Each question
+is a paid model call plus a DuckDB query, and concurrent queries share one database instance's
+memory and thread settings, so the limit controls simultaneous paid model calls and database load. A request over
+the limit is rejected straight away with HTTP 503 and `Retry-After` rather than queued: a queued
+request would still cost money later, and the user can simply ask again.
+
+The limit counts whole requests, not just queries. It is per process and is not a rate limit;
+if this were shared, I'd add per-client rate limits and a spending cap on the API key.
+
+Every pipeline outcome (answered, clarification, refusal, rejected SQL, model error) is returned
+with HTTP 200 and its status in the body, because the UI shows each one. The API only converts the
+pipeline result to JSON; statuses, population checks and summaries stay in the pipeline. The
+server listens on 127.0.0.1 by default, since anyone who can reach it can spend the API key.
+
 ## Still open
 
 - Plain-language answers and user-facing caveats

@@ -17,7 +17,7 @@ Implemented:
 
 Will be implemented:
 - Plain-language answers for other result types, and user-facing caveats
-- React interface
+- React interface: question form, summary, results table, SQL panel and every response status (in progress; FastAPI does not serve the built frontend yet)
 - Broader question evaluation
 
 
@@ -91,6 +91,27 @@ HMDA_MAX_CONCURRENT_REQUESTS=1 .venv/bin/python scripts/serve.py
 ```
 
 The flag takes precedence over the environment variable. See `docs/decisions.md` for why.
+
+## Run the frontend (development)
+
+Requires Node 22.12 or newer. Start the API server first (see above), then:
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Open the URL Vite prints. The dev server proxies `/api` to `http://127.0.0.1:8000`; set `API_TARGET` to point it elsewhere. Each question asked in the UI is one live, charged API call.
+
+Frontend checks (offline: `fetch` is mocked, so no request reaches the API):
+
+```bash
+cd frontend
+npm test
+npm run lint
+npm run build
+```
 
 ## Check the SQL against independent reference values
 

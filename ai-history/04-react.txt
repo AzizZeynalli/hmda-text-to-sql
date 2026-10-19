@@ -1,0 +1,1242 @@
+
+❯ read README, docs/decisions.md, backend/api.py and frontend files. review my
+  React starter and explain any issues. then also connect vite /api proxy,
+  replace temporary JSON display with a results table. also add some simple
+  styling. handle loading, empty results, truncation, clarification, refusal,
+  fallback notes and HTTP errors. keep domain logic in backend
+
+  add focused offline UI tests with mocked responses, run lint, build and
+  backend suite . no live API calls
+
+⏺ I'll start by reading the docs, backend API, and frontend files.
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+⏺ Let me check the pipeline's statuses and what answer_note means, plus the API
+  tests for the response shape.
+
+  Listed 1 directory, ran 2 shell commands (ctrl+o to expand)
+
+⏺ I have enough context. Installing test dependencies (vitest, Testing Library,
+  jsdom) — npm registry only, no app API calls.
+
+⏺ Bash(cd /Users/azizzeynalli/hmda-text-to-sql/frontend && npm install -D vitest
+      jsdom @testing-library/react @testing-library/user-event
+      @testing-library/jest-dom 2>&…)
+  ⎿  Updated frontend/package.json (+6 -1)
+      15    },
+      16    "devDependencies": {
+      17      "@eslint/js": "^10.0.1",
+      18 +    "@testing-library/jest-dom": "^7.0.1",                     
+      19 +    "@testing-library/react": "^16.3.3",                       
+      20 +    "@testing-library/user-event": "^14.6.8",                  
+      21      "@types/node": "^24.13.3",
+      22      "@types/react": "^19.2.18",
+      23      "@types/react-dom": "^19.2.7",
+     ...
+      26      "eslint-plugin-react-hooks": "^7.1.1",
+      27      "eslint-plugin-react-refresh": "^0.5.6",
+      28      "globals": "^17.12.0",
+      29 +    "jsdom": "^30.1.3",                                        
+      30      "typescript": "~6.0.2",
+      31      "typescript-eslint": "^8.69.0",
+      28 -    "vite": "^8.3.0"                                           
+      32 +    "vite": "^8.3.0",                                          
+      33 +    "vitest": "^5.0.5"                                         
+      34    }
+      35  }
+  ⎿  … 1 more file changed
+  ⎿  (timeout 5m)
+
+⏺ Now writing the frontend. First the config and API client:
+
+⏺ Bash(rm src/App.css src/assets/hero.png src/assets/vite.svg
+      src/assets/react.svg public/icons.svg && rmdir src/assets && cat >
+      vite.config.ts <<'EOF'
+      import react fr…)
+  ⎿  Updated frontend/index.html (+1 -1)
+       4      <meta charset="UTF-8" />
+       5      <link rel="icon" type="image/svg+xml" href="/favicon.svg" /
+          >
+       6      <meta name="viewport" content="width=device-width, initial-
+          scale=1.0" />
+       7 -    <title>frontend</title>                                    
+       7 +    <title>HMDA Explorer</title>                               
+       8    </head>
+       9    <body>
+      10      <div id="root"></div>
+  ⎿  Updated frontend/package.json (+2 -1)
+       7      "dev": "vite",
+       8      "build": "tsc -b && vite build",
+       9      "lint": "eslint .",
+      10 -    "preview": "vite preview"                                  
+      10 +    "preview": "vite preview",                                 
+      11 +    "test": "vitest run"                                       
+      12    },
+      13    "dependencies": {
+      14      "react": "^19.2.8",
+  ⎿  Deleted frontend/public/icons.svg (+0 -24)
+       1 -<svg xmlns="http://www.w3.org/2000/svg">                       
+       2 -  <symbol id="bluesky-icon" viewBox="0 0 16 17">               
+       3 -    <g clip-path="url(#bluesky-clip)"><path fill="#08060d" d="M
+         -7.75 7.735c-.693-1.348-2.58-3.86-4.334-5.097-1.68-1.187-2.32-.9
+         -81-2.74-.79C.188 2.065.1 2.812.1 3.251s.241 3.602.398 4.13c.52 
+         -1.744 2.367 2.333 4.07 2.145-2.495.37-4.71 1.278-1.805 4.512 3.
+         -196 3.309 4.38-.71 4.987-2.746.608 2.036 1.307 5.91 4.93 2.746 
+         -2.72-2.746.747-4.143-1.747-4.512 1.702.189 3.55-.4 4.07-2.145.1
+         -56-.528.397-3.691.397-4.13s-.088-1.186-.575-1.406c-.42-.19-1.06
+         --.395-2.741.79-1.755 1.24-3.64 3.752-4.334 5.099"/></g>        
+       4 -    <defs><clipPath id="bluesky-clip"><path fill="#fff" d="M.1.
+         -85h15.3v15.3H.1z"/></clipPath></defs>                          
+       5 -  </symbol>                                                    
+       6 -  <symbol id="discord-icon" viewBox="0 0 20 19">               
+       7 -    <path fill="#08060d" d="M16.224 3.768a14.5 14.5 0 0 0-3.67-
+         -1.153c-.158.286-.343.67-.47.976a13.5 13.5 0 0 0-4.067 0c-.128-.
+         -306-.317-.69-.476-.976A14.4 14.4 0 0 0 3.868 3.77C1.546 7.28.91
+         -6 10.703 1.231 14.077a14.7 14.7 0 0 0 4.5 2.306q.545-.748.965-1
+         -.587a9.5 9.5 0 0 1-1.518-.74q.191-.14.372-.293c2.927 1.369 6.10
+         -7 1.369 8.999 0q.183.152.372.294-.723.437-1.52.74.418.838.963 1
+         -.588a14.6 14.6 0 0 0 4.504-2.308c.37-3.911-.63-7.302-2.644-10.3
+         -09m-9.13 8.234c-.878 0-1.599-.82-1.599-1.82 0-.998.705-1.82 1.6
+         --1.82.894 0 1.614.82 1.599 1.82.001 1-.705 1.82-1.6 1.82m5.91 0
+         -c-.878 0-1.599-.82-1.599-1.82 0-.998.705-1.82 1.6-1.82.893 0 1.
+         -614.82 1.599 1.82 0 1-.706 1.82-1.6 1.82"/>                    
+       8 -  </symbol>                                                    
+       9 -  <symbol id="documentation-icon" viewBox="0 0 21 20">         
+      10 -    <path fill="none" stroke="#aa3bff" stroke-linecap="round" s
+         -troke-linejoin="round" stroke-width="1.35" d="m15.5 13.333 1.53
+         -3 1.322c.645.555.967.833.967 1.178s-.322.623-.967 1.179L15.5 18
+         -.333m-3.333-5-1.534 1.322c-.644.555-.966.833-.966 1.178s.322.62
+         -3.966 1.179l1.534 1.321"/>                                     
+      11 -    <path fill="none" stroke="#aa3bff" stroke-linecap="round" s
+         -troke-linejoin="round" stroke-width="1.35" d="M17.167 10.836v-4
+         -.32c0-1.41 0-2.117-.224-2.68-.359-.906-1.118-1.621-2.08-1.96-.5
+         -99-.21-1.349-.21-2.848-.21-2.623 0-3.935 0-4.983.369-1.684.591-
+         -3.013 1.842-3.641 3.428C3 6.449 3 7.684 3 10.154v2.122c0 2.558 
+         -0 3.838.706 4.726q.306.383.713.671c.76.536 1.79.64 3.581.66"/> 
+      12 -    <path fill="none" stroke="#aa3bff" stroke-linecap="round" s
+         -troke-linejoin="round" stroke-width="1.35" d="M3 10a2.78 2.78 0
+         - 0 1 2.778-2.778c.555 0 1.209.097 1.748-.047.48-.129.854-.503.9
+         -82-.982.145-.54.048-1.194.048-1.749a2.78 2.78 0 0 1 2.777-2.777
+         -"/>                                                            
+      13 -  </symbol>                                                    
+      14 -  <symbol id="github-icon" viewBox="0 0 19 19">                
+      15 -    <path fill="#08060d" fill-rule="evenodd" d="M9.356 1.85C5.0
+         -5 1.85 1.57 5.356 1.57 9.694a7.84 7.84 0 0 0 5.324 7.44c.387.07
+         -9.528-.168.528-.376 0-.182-.013-.805-.013-1.454-2.165.467-2.616
+         --.935-2.616-.935-.349-.91-.864-1.143-.864-1.143-.71-.48.051-.48
+         -.051-.48.787.051 1.2.805 1.2.805.695 1.194 1.817.857 2.268.649.
+         -064-.507.27-.857.49-1.052-1.728-.182-3.545-.857-3.545-3.87 0-.8
+         -57.31-1.558.8-2.104-.078-.195-.349-1 .077-2.078 0 0 .657-.208 2
+         -.14.805a7.5 7.5 0 0 1 1.946-.26c.657 0 1.328.092 1.946.26 1.483
+         --1.013 2.14-.805 2.14-.805.426 1.078.155 1.883.078 2.078.502.54
+         -6.799 1.247.799 2.104 0 3.013-1.818 3.675-3.558 3.87.284.247.52
+         -8.714.528 1.454 0 1.052-.012 1.896-.012 2.156 0 .208.142.455.52
+         -8.377a7.84 7.84 0 0 0 5.324-7.441c.013-4.338-3.48-7.844-7.773-7
+         -.844" clip-rule="evenodd"/>                                    
+      16 -  </symbol>                                                    
+      17 -  <symbol id="social-icon" viewBox="0 0 20 20">                
+      18 -    <path fill="none" stroke="#aa3bff" stroke-linecap="round" s
+         -troke-linejoin="round" stroke-width="1.35" d="M12.5 6.667a4.167
+         - 4.167 0 1 0-8.334 0 4.167 4.167 0 0 0 8.334 0"/>              
+      19 -    <path fill="none" stroke="#aa3bff" stroke-linecap="round" s
+         -troke-linejoin="round" stroke-width="1.35" d="M2.5 16.667a5.833
+         - 5.833 0 0 1 8.75-5.053m3.837.474.513 1.035c.07.144.257.282.414
+         -.309l.93.155c.596.1.736.536.307.965l-.723.73a.64.64 0 0 0-.152.
+         -531l.207.903c.164.715-.213.991-.84.618l-.872-.52a.63.63 0 0 0-.
+         -577 0l-.872.52c-.624.373-1.003.094-.84-.618l.207-.903a.64.64 0 
+         -0 0-.152-.532l-.723-.729c-.426-.43-.289-.864.306-.964l.93-.156a
+         -.64.64 0 0 0 .412-.31l.513-1.034c.28-.562.735-.562 1.012 0"/>  
+      20 -  </symbol>                                                    
+      21 -  <symbol id="x-icon" viewBox="0 0 19 19">                     
+      22 -    <path fill="#08060d" fill-rule="evenodd" d="M1.893 1.98c.05
+         -2.072 1.245 1.769 2.653 3.77l2.892 4.114c.183.261.333.48.333.48
+         -6s-.068.089-.152.183l-.522.593-.765.867-3.597 4.087c-.375.426-.
+         -734.834-.798.905a1 1 0 0 0-.118.148c0 .01.236.017.664.017h.663l
+         -.729-.83c.4-.457.796-.906.879-.999a692 692 0 0 0 1.794-2.038c.0
+         -34-.037.301-.34.594-.675l.551-.624.345-.392a7 7 0 0 1 .34-.374c
+         -.006 0 .93 1.306 2.052 2.903l2.084 2.965.045.063h2.275c1.87 0 2
+         -.273-.003 2.266-.021-.008-.02-1.098-1.572-3.894-5.547-2.013-2.8
+         -62-2.28-3.246-2.273-3.266.008-.019.282-.332 2.085-2.38l2-2.274 
+         -1.567-1.782c.022-.028-.016-.03-.65-.03h-.674l-.3.342a871 871 0 
+         -0 1-1.782 2.025c-.067.075-.405.458-.75.852a100 100 0 0 1-.803.9
+         -1c-.148.172-.299.344-.99 1.127-.304.343-.32.358-.345.327-.015-.
+         -019-.904-1.282-1.976-2.808L6.365 1.85H1.8zm1.782.91 8.078 11.29
+         -4c.772 1.08 1.413 1.973 1.425 1.984.016.017.241.02 1.05.017l1.0
+         -3-.004-2.694-3.766L7.796 5.75 5.722 2.852l-1.039-.004-1.039-.00
+         -4z" clip-rule="evenodd"/>                                      
+      23 -  </symbol>                                                    
+      24 -</svg>                                                         
+  ⎿  Deleted frontend/src/App.css (+0 -184)
+        1 -.counter {                                                    
+        2 -  font-size: 16px;                                            
+        3 -  padding: 5px 10px;                                          
+        4 -  border-radius: 5px;                                         
+        5 -  color: var(--accent);                                       
+        6 -  background: var(--accent-bg);                               
+        7 -  border: 2px solid transparent;                              
+        8 -  transition: border-color 0.3s;                              
+        9 -  margin-bottom: 24px;                                        
+       10 -                                                              
+       11 -  &:hover {                                                   
+       12 -    border-color: var(--accent-border);                       
+       13 -  }                                                           
+       14 -  &:focus-visible {                                           
+       15 -    outline: 2px solid var(--accent);                         
+       16 -    outline-offset: 2px;                                      
+       17 -  }                                                           
+       18 -}                                                             
+       19 -                                                              
+       20 -.hero {                                                       
+       21 -  position: relative;                                         
+       22 -                                                              
+       23 -  .base,                                                      
+       24 -  .framework,                                                 
+       25 -  .vite {                                                     
+       26 -    inset-inline: 0;                                          
+       27 -    margin: 0 auto;                                           
+       28 -  }                                                           
+       29 -                                                              
+       30 -  .base {                                                     
+       31 -    width: 170px;                                             
+       32 -    position: relative;                                       
+       33 -    z-index: 0;                                               
+       34 -  }                                                           
+       35 -                                                              
+       36 -  .framework,                                                 
+       37 -  .vite {                                                     
+       38 -    position: absolute;                                       
+       39 -  }                                                           
+       40 -                                                              
+     … 144 more lines (ctrl+o to expand)
+  ⎿  Deleted frontend/src/assets/react.svg (+0 -1)
+      1 -<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.
+        -w3.org/1999/xlink" aria-hidden="true" role="img" class="iconify 
+        -iconify--logos" width="35.93" height="32" preserveAspectRatio="x
+        -MidYMid meet" viewBox="0 0 256 228"><path fill="#00D8FF" d="M210
+        -.483 73.824a171.49 171.49 0 0 0-8.24-2.597c.465-1.9.893-3.777 1.
+        -273-5.621c6.238-30.281 2.16-54.676-11.769-62.708c-13.355-7.7-35.
+        -196.329-57.254 19.526a171.23 171.23 0 0 0-6.375 5.848a155.866 15
+        -5.866 0 0 0-4.241-3.917C100.759 3.829 77.587-4.822 63.673 3.233C
+        -50.33 10.957 46.379 33.89 51.995 62.588a170.974 170.974 0 0 0 1.
+        -892 8.48c-3.28.932-6.445 1.924-9.474 2.98C17.309 83.498 0 98.307
+        - 0 113.668c0 15.865 18.582 31.778 46.812 41.427a145.52 145.52 0 
+        -0 0 6.921 2.165a167.467 167.467 0 0 0-2.01 9.138c-5.354 28.2-1.1
+        -73 50.591 12.134 58.266c13.744 7.926 36.812-.22 59.273-19.855a14
+        -5.567 145.567 0 0 0 5.342-4.923a168.064 168.064 0 0 0 6.92 6.314
+        -c21.758 18.722 43.246 26.282 56.54 18.586c13.731-7.949 18.194-32
+        -.003 12.4-61.268a145.016 145.016 0 0 0-1.535-6.842c1.62-.48 3.21
+        --.974 4.76-1.488c29.348-9.723 48.443-25.443 48.443-41.52c0-15.41
+        -7-17.868-30.326-45.517-39.844Zm-6.365 70.984c-1.4.463-2.836.91-4
+        -.3 1.345c-3.24-10.257-7.612-21.163-12.963-32.432c5.106-11 9.31-2
+        -1.767 12.459-31.957c2.619.758 5.16 1.557 7.61 2.4c23.69 8.156 38
+        -.14 20.213 38.14 29.504c0 9.896-15.606 22.743-40.946 31.14Zm-10.
+        -514 20.834c2.562 12.94 2.927 24.64 1.23 33.787c-1.524 8.219-4.59
+        - 13.698-8.382 15.893c-8.067 4.67-25.32-1.4-43.927-17.412a156.726
+        - 156.726 0 0 1-6.437-5.87c7.214-7.889 14.423-17.06 21.459-27.246
+        -c12.376-1.098 24.068-2.894 34.671-5.345a134.17 134.17 0 0 1 1.38
+        -6 6.193ZM87.276 214.515c-7.882 2.783-14.16 2.863-17.955.675c-8.0
+        -75-4.657-11.432-22.636-6.853-46.752a156.923 156.923 0 0 1 1.869-
+        -8.499c10.486 2.32 22.093 3.988 34.498 4.994c7.084 9.967 14.501 1
+        -9.128 21.976 27.15a134.668 134.668 0 0 1-4.877 4.492c-9.933 8.68
+        -2-19.886 14.842-28.658 17.94ZM50.35 144.747c-12.483-4.267-22.792
+        --9.812-29.858-15.863c-6.35-5.437-9.555-10.836-9.555-15.216c0-9.3
+        -22 13.897-21.212 … [+2126 chars]                                
+  ⎿  … 3 more files changed
+
+⏺ Write(frontend/src/api.ts)
+  ⎿  Added 32 lines, removed 17 lines
+      1  import type { AskResponse } from './types'
+      2  
+      3 +export const MAX_QUESTION_LENGTH = 2000                         
+      4 +                                                                
+      5 +// Every pipeline outcome (answered, clarification, refusal, rej
+        +ected SQL, model error) arrives as                              
+      6 +// HTTP 200 with its status in the body. Only transport problems
+        + throw.                                                         
+      7  export async function askQuestion(question: string): Promise<Ask
+         Response> {
+      8    const trimmed = question.trim()
+      9  
+     ...
+      11      throw new Error('Please enter a question.')
+      12    }
+      13  
+      10 -  if (trimmed.length > 2000) {                                 
+      11 -    throw new Error('Please keep your question under 2,001 char
+         -acters.')                                                      
+      14 +  if (trimmed.length > MAX_QUESTION_LENGTH) {                  
+      15 +    throw new Error('Please keep your question to 2,000 charact
+         +ers or fewer.')                                                
+      16    }
+      17  
+      18    let response: Response
+     ...
+      20    try {
+      21      response = await fetch('/api/ask', {
+      22        method: 'POST',
+      19 -      headers: {                                               
+      20 -        'Content-Type': 'application/json',                    
+      21 -      },                                                       
+      23 +      headers: { 'Content-Type': 'application/json' },         
+      24        body: JSON.stringify({ question: trimmed }),
+      25      })
+      26    } catch {
+     ...
+      30    }
+      31  
+      32    if (!response.ok) {
+      31 -    if (response.status === 422) {                             
+      32 -      throw new Error('Please enter a question between 1 and 2,
+         -000 characters.')                                              
+      33 -    }                                                          
+      33 +    throw new Error(httpErrorMessage(response))                
+      34 +  }                                                            
+      35  
+      35 -    if (response.status === 503) {                             
+      36 -      throw new Error('The server is busy. Please try again sho
+         -rtly.')                                                        
+      37 -    }                                                          
+      38 -                                                               
+      39 -    throw new Error('The server could not complete the request.
+         -')                                                             
+      36 +  // Without the dev proxy (or behind a misconfigured server) /
+         +api/ask can come back as the                                   
+      37 +  // index.html page with status 200, which would otherwise fai
+         +l with a cryptic parse error.                                  
+      38 +  try {                                                        
+      39 +    return (await response.json()) as AskResponse              
+      40 +  } catch {                                                    
+      41 +    throw new Error(                                           
+      42 +      'The server sent a response that was not valid JSON. Chec
+         +k that the API is running behind /api.',                       
+      43 +    )                                                          
+      44    }
+      45 +}                                                              
+      46  
+      42 -  // HTTP 200 can also contain a clarification, refusal or pipe
+         -line error.                                                    
+      43 -  const result: AskResponse = await response.json()            
+      44 -  return result                                                
+      45 -}                                                              
+      47   No newline at end of file
+      48 +function httpErrorMessage(response: Response): string {        
+      49 +  switch (response.status) {                                   
+      50 +    case 422:                                                  
+      51 +      return 'Please enter a question between 1 and 2,000 chara
+         +cters.'                                                        
+      52 +    case 503: {                                                
+      53 +      const retryAfter = Number(response.headers.get('Retry-Aft
+         +er'))                                                          
+      54 +      return retryAfter > 0                                    
+      55 +        ? `The server is busy with other questions. Please try 
+         +again in ${retryAfter} seconds.`                               
+      56 +        : 'The server is busy with other questions. Please try 
+         +again shortly.'                                                
+      57 +    }                                                          
+      58 +    default:                                                   
+      59 +      return `The server could not complete the request (HTTP $
+         +{response.status}).`                                           
+      60 +  }                                                            
+      61 +}                                                              
+
+⏺ Now the components:
+
+⏺ Write(frontend/src/components/ResultTable.tsx)
+  ⎿  Wrote 67 lines to frontend/src/components/ResultTable.tsx
+       1 import type { JsonValue } from '../types'
+       2
+       3 type ResultTableProps = {
+       4   columns: string[]
+       5   rows: JsonValue[][]
+       7   rowLimit: number | null
+       8 }
+       9
+      10 // Presentation only: values are shown as the backend sent them,
+          with long decimals shortened.
+     … +67 lines (ctrl+o to expand)
+
+⏺ Write(frontend/src/components/SqlPanel.tsx)
+  ⎿  Wrote 40 lines to frontend/src/components/SqlPanel.tsx
+       1 import type { AskResponse, Population } from '../types'
+       2
+       3 function describePopulation(population: Population): string {
+       5     ? `action_taken in (${population.codes.join(', ')})`
+       6     : population.scope
+       7 }
+       8
+         mptions, the population the
+      10 // backend verified from the SQL, and the SQL itself. Shown for
+         any response that has SQL.
+     … +33 lines (ctrl+o to expand)
+
+⏺ Write(frontend/src/components/AnswerPanel.tsx)
+  ⎿  Wrote 84 lines to frontend/src/components/AnswerPanel.tsx
+      1 import type { AskResponse, PipelineStatus } from '../types'
+      2 import ResultTable from './ResultTable'
+      3 import SqlPanel from './SqlPanel'
+      4
+      5 type AnswerPanelProps = {
+      6   question: string
+      7   result: AskResponse
+      8   onUseOption: (option: string) => void
+      9 }
+     … +85 lines (ctrl+o to expand)
+
+⏺ Write(frontend/src/components/QuestionForm.tsx)
+  ⎿  Added 34 lines, removed 16 lines
+       1 +import type { RefObject } from 'react'                         
+       2 +import { MAX_QUESTION_LENGTH } from '../api'                   
+       3 +                                                               
+       4  type QuestionFormProps = {
+       5    question: string
+       6    loading: boolean
+       7    onQuestionChange: (value: string) => void
+       8    onSubmit: () => void
+       9 +  textareaRef?: RefObject<HTMLTextAreaElement | null>          
+      10  }
+      11  
+      12  export default function QuestionForm({
+     ...
+      14    loading,
+      15    onQuestionChange,
+      16    onSubmit,
+      17 +  textareaRef,                                                 
+      18  }: QuestionFormProps) {
+      19 +  const canSubmit = !loading && question.trim().length > 0     
+      20 +                                                               
+      21    return (
+      22      <form
+      23 +      className="question-form"                                
+      24        onSubmit={(event) => {
+      25          event.preventDefault()
+      18 -        if (!loading && question.trim()) {                     
+      19 -          onSubmit()                                           
+      20 -        }                                                      
+      26 +        if (canSubmit) onSubmit()                              
+      27        }}
+      28      >
+      23 -      <label htmlFor="question">Ask ne about the mortgage data 
+         -:)</label>                                                     
+      29 +      <label htmlFor="question">Ask a question about the mortga
+         +ge data</label>                                                
+      30        <textarea
+      31          id="question"
+      32 +        ref={textareaRef}                                      
+      33          value={question}
+      34          onChange={(event) => onQuestionChange(event.target.valu
+          e)}
+      35 +        onKeyDown={(event) => {                                
+      36 +          if (event.key === 'Enter' && (event.metaKey || event.
+         +ctrlKey)) {                                                    
+      37 +            event.preventDefault()                             
+      38 +            if (canSubmit) onSubmit()                          
+      39 +          }                                                    
+      40 +        }}                                                     
+      41          placeholder="What were the main denial reasons?"
+      29 -        maxLength={2000}                                       
+      30 -        rows={4}                                               
+      42 +        maxLength={MAX_QUESTION_LENGTH}                        
+      43 +        rows={3}                                               
+      44          disabled={loading}
+      45          required
+      46        />
+      34 -      <button                                                  
+      35 -        type="submit"                                          
+      36 -        disabled={loading || !question.trim()}                 
+      37 -      >                                                        
+      38 -        {loading ? 'Asking…' : 'Ask question'}                 
+      39 -      </button>                                                
+      40 -      <p role="status">                                        
+      41 -        {loading ? 'Processing your question…' : ''}           
+      42 -      </p>                                                     
+      47 +      <div className="form-row">                               
+      48 +        <button type="submit" disabled={!canSubmit}>           
+      49 +          {loading ? 'Asking…' : 'Ask question'}               
+      50 +        </button>                                              
+      51 +        <p role="status" className="status">                   
+      52 +          {loading ? (                                         
+      53 +            <>                                                 
+      54 +              <span className="spinner" aria-hidden="true" /> W
+         +riting and running the query…                                  
+      55 +            </>                                                
+      56 +          ) : (                                                
+      57 +            ''                                                 
+      58 +          )}                                                   
+      59 +        </p>                                                   
+      60 +      </div>                                                   
+      61      </form>
+      62    )
+      45 -}                                                              
+      63   No newline at end of file
+      64 +}                                                              
+
+⏺ Write(frontend/src/App.tsx)
+  ⎿  Added 23 lines, removed 65 lines
+      1 -import { useState } from 'react'                                
+      1 +import { useRef, useState } from 'react'                        
+      2  import { askQuestion } from './api'
+      3  import type { AskResponse } from './types'
+      4 +import AnswerPanel from './components/AnswerPanel'              
+      5  import QuestionForm from './components/QuestionForm'
+      5 -import './App.css'                                              
+      6  
+      7  function App() {
+      8    const [question, setQuestion] = useState('')
+     ...
+      10    const [loading, setLoading] = useState(false)
+      11    const [result, setResult] = useState<AskResponse | null>(null
+          )
+      12    const [error, setError] = useState<string | null>(null)
+      13 +  const textareaRef = useRef<HTMLTextAreaElement>(null)        
+      14  
+      15    async function handleSubmit() {
+      16      const text = question.trim()
+     ...
+      22      setSubmittedQuestion(text)
+      23  
+      24      try {
+      24 -      const response = await askQuestion(text)                 
+      25 -      setResult(response)                                      
+      26 -    } catch (error) {                                          
+      27 -      setError(                                                
+      28 -        error instanceof Error ? error.message : 'Something wen
+         -t wrong.',                                                     
+      29 -      )                                                        
+      25 +      setResult(await askQuestion(text))                       
+      26 +    } catch (caught) {                                         
+      27 +      setError(caught instanceof Error ? caught.message : 'Some
+         +thing went wrong.')                                            
+      28      } finally {
+      29        setLoading(false)
+      30      }
+      31    }
+      32  
+      33 +  // Adds the chosen clarification to the question without send
+         +ing it, so asking again                                        
+      34 +  // (a paid model call) stays the user's decision.            
+      35 +  function handleUseOption(option: string) {                   
+      36 +    setQuestion(`${submittedQuestion} (${option})`)            
+      37 +    textareaRef.current?.focus()                               
+      38 +  }                                                            
+      39 +                                                               
+      40    return (
+      41      <main>
+      42        <header>
+      43          <h1>HMDA Explorer</h1>
+      39 -        <p>                                                    
+      40 -          Ask about 2024 mortgage records from Los Angeles and 
+      41 -          Santa Barbara counties.                              
+      44 +        <p className="lede">                                   
+      45 +          Ask about 2024 mortgage records from Los Angeles and 
+         +Santa Barbara counties.                                        
+      46          </p>
+      47        </header>
+      48  
+     ...
+       51          loading={loading}
+       52          onQuestionChange={setQuestion}
+       53          onSubmit={handleSubmit}
+       54 +        textareaRef={textareaRef}                             
+       55        />
+       56  
+       52 -      {error && <p role="alert">{error}</p>}                  
+       57 +      {error && (                                             
+       58 +        <div className="callout error" role="alert">          
+       59 +          {error}                                             
+       60 +        </div>                                                
+       61 +      )}                                                      
+       62  
+       63        {result && (
+       55 -        <section>                                             
+       56 -          <h2>Result</h2>                                     
+       57 -          <p>Question: {submittedQuestion}</p>                
+       58 -                                                              
+       59 -          {result.status === 'answered' && (                  
+       60 -            <>                                                
+       61 -              <p style={{ whiteSpace: 'pre-line' }}>          
+       62 -                {result.answer_text ?? result.answer_note}    
+       63 -              </p>                                            
+       64 -                                                              
+       65 -              <h3>Underlying numbers</h3>                     
+       66 -              <pre>                                           
+       67 -                {JSON.stringify(                              
+       68 -                  { columns: result.columns, rows: result.rows
+          - },                                                           
+       69 -                  null,                                       
+       70 -                  2,                                          
+       71 -                )}                                            
+       72 -              </pre>                                          
+       73 -                                                              
+       74 -              {result.truncated && (                          
+       75 -                <p>Results were truncated to {result.row_limit
+          -} rows.</p>                                                   
+       76 -              )}                                              
+       77 -            </>                                               
+       78 -          )}                                                  
+       79 -                                                              
+       80 -          {result.clarification && (                          
+       81 -            <>                                                
+       82 -              <p>{result.clarification.question}</p>          
+       83 -              <ul>                                            
+       84 -                {result.clarification.options.map((option) => 
+          -(                                                             
+       85 -                  <li key={option}>{option}</li>              
+       86 -                ))}                                           
+       87 -              </ul>                                           
+       88 -              <p>Update your question above and submit it agai
+          -n.</p>                                                        
+       89 -            </>                                               
+       90 -          )}                                                  
+       91 -                                                              
+       92 -          {result.refusal && <p>{result.refusal.message}</p>} 
+       93 -                                                              
+       94 -          {result.error && (                                  
+       95 -            <p role="alert">                                  
+       96 -              Could not complete the question: {result.error.m
+          -essage}                                                       
+       97 -            </p>                                              
+       98 -          )}                                                  
+       99 -                                                              
+      100 -          {result.sql && (                                    
+      101 -            <details>                                         
+      102 -              <summary>View SQL</summary>                     
+      103 -              <pre><code>{result.sql}</code></pre>            
+      104 -            </details>                                        
+      105 -          )}                                                  
+      106 -        </section>                                            
+       64 +        <AnswerPanel question={submittedQuestion} result={resu
+          +lt} onUseOption={handleUseOption} />                          
+       65        )}
+       66      </main>
+       67    )
+       68  }
+       69  
+      112 -export default App                                            
+       70   No newline at end of file
+       71 +export default App                                            
+
+⏺ Moving formatCell to its own module (react-refresh lint flags non-component
+  exports), then styling:
+
+⏺ Bash(python3 - <<'EOF'
+      p='src/components/ResultTable.tsx'; s=open(p).read()…)
+  ⎿  Updated frontend/src/components/ResultTable.tsx (+1 -14)
+      1 +import { formatCell } from '../format'                          
+      2  import type { JsonValue } from '../types'
+      3  
+      4  type ResultTableProps = {
+     ...
+       8    rowLimit: number | null
+       9  }
+      10  
+      10 -// Presentation only: values are shown as the backend sent them
+         -, with long decimals shortened.                                
+      11 -// Integers are left ungrouped because many HMDA columns are co
+         -des, not quantities.                                           
+      12 -export function formatCell(value: JsonValue): string {         
+      13 -  if (value === null) return '—'                               
+      14 -  if (typeof value === 'number') {                             
+      15 -    if (Number.isInteger(value)) return String(value)          
+      16 -    return Math.abs(value) >= 1                                
+      17 -      ? value.toLocaleString('en-US', { maximumFractionDigits: 
+         -2, useGrouping: false })                                       
+      18 -      : value.toLocaleString('en-US', { maximumSignificantDigit
+         -s: 3 })                                                        
+      19 -  }                                                            
+      20 -  if (typeof value === 'object') return JSON.stringify(value)  
+      21 -  return String(value)                                         
+      22 -}                                                              
+      23 -                                                               
+      11  export default function ResultTable({ columns, rows, truncated,
+           rowLimit }: ResultTableProps) {
+      12    if (rows.length === 0) {
+      13      return <p className="note">The query ran but returned no ro
+          ws.</p>
+  ⎿  Created frontend/src/format.ts (+15 -0)
+       1 +import type { JsonValue } from './types'                       
+       2 +                                                               
+       3 +// Presentation only: values are shown as the backend sent them
+         +, with long decimals shortened.                                
+       4 +// Integers are left ungrouped because many HMDA columns are co
+         +des, not quantities.                                           
+       5 +export function formatCell(value: JsonValue): string {         
+       6 +  if (value === null) return '—'                               
+       7 +  if (typeof value === 'number') {                             
+       8 +    if (Number.isInteger(value)) return String(value)          
+       9 +    return Math.abs(value) >= 1                                
+      10 +      ? value.toLocaleString('en-US', { maximumFractionDigits: 
+         +2, useGrouping: false })                                       
+      11 +      : value.toLocaleString('en-US', { maximumSignificantDigit
+         +s: 3 })                                                        
+      12 +  }                                                            
+      13 +  if (typeof value === 'object') return JSON.stringify(value)  
+      14 +  return String(value)                                         
+      15 +}                                                              
+
+⏺ Write(frontend/src/index.css)
+  ⎿  Added 254 lines, removed 73 lines
+        1  :root {
+        2 -  --text: #6b6375;                                            
+        3 -  --text-h: #08060d;                                          
+        4 -  --bg: #fff;                                                 
+        5 -  --border: #e5e4e7;                                          
+        6 -  --code-bg: #f4f3ec;                                         
+        7 -  --accent: #aa3bff;                                          
+        8 -  --accent-bg: rgba(170, 59, 255, 0.1);                       
+        9 -  --accent-border: rgba(170, 59, 255, 0.5);                   
+       10 -  --social-bg: rgba(244, 243, 236, 0.5);                      
+       11 -  --shadow:                                                   
+       12 -    rgba(0, 0, 0, 0.1) 0 10px 15px -3px, rgba(0, 0, 0, 0.05) 0
+          - 4px 6px -2px;                                                
+        2 +  --text: #1f2328;                                            
+        3 +  --muted: #5d6570;                                           
+        4 +  --bg: #f6f7f9;                                              
+        5 +  --surface: #ffffff;                                         
+        6 +  --border: #d9dde3;                                          
+        7 +  --code-bg: #f1f3f5;                                         
+        8 +  --accent: #1f5fbf;                                          
+        9 +  --accent-hover: #184d9c;                                    
+       10 +  --info-bg: #eef4fc;                                         
+       11 +  --info-border: #b9d0f0;                                     
+       12 +  --warn-bg: #fff7e0;                                         
+       13 +  --warn-border: #f0d68a;                                     
+       14 +  --error-bg: #fdeeee;                                        
+       15 +  --error-border: #f0bcbc;                                    
+       16 +  --error-text: #8a1c1c;                                      
+       17  
+       18    --sans: system-ui, 'Segoe UI', Roboto, sans-serif;
+       15 -  --heading: system-ui, 'Segoe UI', Roboto, sans-serif;       
+       16 -  --mono: ui-monospace, Consolas, monospace;                  
+       19 +  --mono: ui-monospace, SFMono-Regular, Consolas, monospace;  
+       20  
+       18 -  font: 18px/145% var(--sans);                                
+       19 -  letter-spacing: 0.18px;                                     
+       20 -  color-scheme: light dark;                                   
+       21 +  font: 16px/1.5 var(--sans);                                 
+       22    color: var(--text);
+       23    background: var(--bg);
+       23 -  font-synthesis: none;                                       
+       24 -  text-rendering: optimizeLegibility;                         
+       24 +  color-scheme: light dark;                                   
+       25    -webkit-font-smoothing: antialiased;
+       26 -  -moz-osx-font-smoothing: grayscale;                         
+       27 -                                                              
+       28 -  @media (max-width: 1024px) {                                
+       29 -    font-size: 16px;                                          
+       30 -  }                                                           
+       26  }
+       27  
+       28  @media (prefers-color-scheme: dark) {
+       29    :root {
+       35 -    --text: #9ca3af;                                          
+       36 -    --text-h: #f3f4f6;                                        
+       37 -    --bg: #16171d;                                            
+       38 -    --border: #2e303a;                                        
+       39 -    --code-bg: #1f2028;                                       
+       40 -    --accent: #c084fc;                                        
+       41 -    --accent-bg: rgba(192, 132, 252, 0.15);                   
+       42 -    --accent-border: rgba(192, 132, 252, 0.5);                
+       43 -    --social-bg: rgba(47, 48, 58, 0.5);                       
+       44 -    --shadow:                                                 
+       45 -      rgba(0, 0, 0, 0.4) 0 10px 15px -3px, rgba(0, 0, 0, 0.25)
+          - 0 4px 6px -2px;                                              
+       30 +    --text: #e6e8eb;                                          
+       31 +    --muted: #9aa3ad;                                         
+       32 +    --bg: #14161a;                                            
+       33 +    --surface: #1c1f24;                                       
+       34 +    --border: #2f343c;                                        
+       35 +    --code-bg: #24282e;                                       
+       36 +    --accent: #6ea2f0;                                        
+       37 +    --accent-hover: #8db6f3;                                  
+       38 +    --info-bg: #1a2635;                                       
+       39 +    --info-border: #2d4766;                                   
+       40 +    --warn-bg: #2d2714;                                       
+       41 +    --warn-border: #5c4c1c;                                   
+       42 +    --error-bg: #321b1b;                                      
+       43 +    --error-border: #6b2c2c;                                  
+       44 +    --error-text: #f2b8b8;                                    
+       45    }
+       46 +}                                                             
+       47  
+       48 -  #social .button-icon {                                      
+       49 -    filter: invert(1) brightness(2);                          
+       50 -  }                                                           
+       48 +body {                                                        
+       49 +  margin: 0;                                                  
+       50 +  background: var(--bg);                                      
+       51  }
+       52  
+       53 -#root {                                                       
+       54 -  width: 1126px;                                              
+       55 -  max-width: 100%;                                            
+       53 +main {                                                        
+       54 +  max-width: 920px;                                           
+       55    margin: 0 auto;
+       57 -  text-align: center;                                         
+       58 -  border-inline: 1px solid var(--border);                     
+       59 -  min-height: 100svh;                                         
+       56 +  padding: 32px 16px 64px;                                    
+       57    display: flex;
+       58    flex-direction: column;
+       59 +  gap: 20px;                                                  
+       60 +}                                                             
+       61 +                                                              
+       62 +h1 {                                                          
+       63 +  font-size: 28px;                                            
+       64 +  margin: 0 0 4px;                                            
+       65 +}                                                             
+       66 +h2 {                                                          
+       67 +  font-size: 20px;                                            
+       68 +  margin: 0 0 8px;                                            
+       69 +}                                                             
+       70 +h3 {                                                          
+       71 +  font-size: 16px;                                            
+       72 +  margin: 20px 0 8px;                                         
+       73 +}                                                             
+       74 +h4 {                                                          
+       75 +  font-size: 14px;                                            
+       76 +  margin: 16px 0 6px;                                         
+       77 +}                                                             
+       78 +.callout h3 {                                                 
+       79 +  margin-top: 0;                                              
+       80 +}                                                             
+       81 +p {                                                           
+       82 +  margin: 0 0 8px;                                            
+       83 +}                                                             
+       84 +.lede {                                                       
+       85 +  color: var(--muted);                                        
+       86 +}                                                             
+       87 +                                                              
+       88 +.question-form,                                               
+       89 +.panel {                                                      
+       90 +  background: var(--surface);                                 
+       91 +  border: 1px solid var(--border);                            
+       92 +  border-radius: 8px;                                         
+       93 +  padding: 16px;                                              
+       94 +}                                                             
+       95 +                                                              
+       96 +.question-form label {                                        
+       97 +  display: block;                                             
+       98 +  font-weight: 600;                                           
+       99 +  margin-bottom: 8px;                                         
+      100 +}                                                             
+      101 +                                                              
+      102 +textarea {                                                    
+      103    box-sizing: border-box;
+      104 +  width: 100%;                                                
+      105 +  font: inherit;                                              
+      106 +  padding: 10px 12px;                                         
+      107 +  border: 1px solid var(--border);                            
+      108 +  border-radius: 6px;                                         
+      109 +  background: var(--bg);                                      
+      110 +  color: inherit;                                             
+      111 +  resize: vertical;                                           
+      112  }
+      113 +textarea:focus-visible,                                       
+      114 +button:focus-visible,                                         
+      115 +summary:focus-visible {                                       
+      116 +  outline: 2px solid var(--accent);                           
+      117 +  outline-offset: 2px;                                        
+      118 +}                                                             
+      119  
+       65 -body {                                                        
+      120 +.form-row {                                                   
+      121 +  display: flex;                                              
+      122 +  align-items: center;                                        
+      123 +  gap: 12px;                                                  
+      124 +  margin-top: 10px;                                           
+      125 +}                                                             
+      126 +.form-row .status {                                           
+      127    margin: 0;
+      128 +  color: var(--muted);                                        
+      129  }
+      130  
+       69 -h1,                                                           
+       70 -h2 {                                                          
+       71 -  font-family: var(--heading);                                
+      131 +button {                                                      
+      132 +  font: inherit;                                              
+      133 +  font-weight: 600;                                           
+      134 +  padding: 8px 16px;                                          
+      135 +  border-radius: 6px;                                         
+      136 +  border: 1px solid var(--accent);                            
+      137 +  background: var(--accent);                                  
+      138 +  color: #fff;                                                
+      139 +  cursor: pointer;                                            
+      140 +}                                                             
+      141 +button:hover:not(:disabled) {                                 
+      142 +  background: var(--accent-hover);                            
+      143 +}                                                             
+      144 +button:disabled {                                             
+      145 +  opacity: 0.5;                                               
+      146 +  cursor: not-allowed;                                        
+      147 +}                                                             
+      148 +button.secondary {                                            
+      149 +  background: transparent;                                    
+      150 +  color: var(--accent);                                       
+      151    font-weight: 500;
+       73 -  color: var(--text-h);                                       
+      152 +  text-align: left;                                           
+      153  }
+      154 +button.secondary:hover {                                      
+      155 +  background: var(--info-bg);                                 
+      156 +}                                                             
+      157  
+       76 -h1 {                                                          
+       77 -  font-size: 56px;                                            
+       78 -  letter-spacing: -1.68px;                                    
+       79 -  margin: 32px 0;                                             
+       80 -  @media (max-width: 1024px) {                                
+       81 -    font-size: 36px;                                          
+       82 -    margin: 20px 0;                                           
+       83 -  }                                                           
+      158 +.spinner {                                                    
+      159 +  display: inline-block;                                      
+      160 +  width: 12px;                                                
+      161 +  height: 12px;                                               
+      162 +  border: 2px solid var(--border);                            
+      163 +  border-top-color: var(--accent);                            
+      164 +  border-radius: 50%;                                         
+      165 +  animation: spin 0.8s linear infinite;                       
+      166 +  vertical-align: -1px;                                       
+      167  }
+       85 -h2 {                                                          
+       86 -  font-size: 24px;                                            
+       87 -  line-height: 118%;                                          
+       88 -  letter-spacing: -0.24px;                                    
+       89 -  margin: 0 0 8px;                                            
+       90 -  @media (max-width: 1024px) {                                
+       91 -    font-size: 20px;                                          
+      168 +@keyframes spin {                                             
+      169 +  to {                                                        
+      170 +    transform: rotate(360deg);                                
+      171    }
+      172  }
+       94 -p {                                                           
+       95 -  margin: 0;                                                  
+      173 +                                                              
+      174 +.asked {                                                      
+      175 +  color: var(--muted);                                        
+      176  }
+      177 +.asked span {                                                 
+      178 +  font-weight: 600;                                           
+      179 +}                                                             
+      180 +.answer {                                                     
+      181 +  white-space: pre-line;                                      
+      182 +  font-size: 17px;                                            
+      183 +}                                                             
+      184 +.note,                                                        
+      185 +.caption {                                                    
+      186 +  color: var(--muted);                                        
+      187 +  font-size: 14px;                                            
+      188 +}                                                             
+      189  
+      190 +.callout {                                                    
+      191 +  border: 1px solid var(--border);                            
+      192 +  border-radius: 6px;                                         
+      193 +  padding: 12px 14px;                                         
+      194 +  margin: 12px 0;                                             
+      195 +}                                                             
+      196 +.callout.info {                                               
+      197 +  background: var(--info-bg);                                 
+      198 +  border-color: var(--info-border);                           
+      199 +}                                                             
+      200 +.callout.error {                                              
+      201 +  background: var(--error-bg);                                
+      202 +  border-color: var(--error-border);                          
+      203 +  color: var(--error-text);                                   
+      204 +}                                                             
+      205 +.note.warning {                                               
+      206 +  background: var(--warn-bg);                                 
+      207 +  border: 1px solid var(--warn-border);                       
+      208 +  border-radius: 6px;                                         
+      209 +  padding: 8px 12px;                                          
+      210 +  color: var(--text);                                         
+      211 +}                                                             
+      212 +                                                              
+      213 +.options {                                                    
+      214 +  list-style: none;                                           
+      215 +  padding: 0;                                                 
+      216 +  margin: 8px 0 12px;                                         
+      217 +  display: flex;                                              
+      218 +  flex-wrap: wrap;                                            
+      219 +  gap: 8px;                                                   
+      220 +}                                                             
+      221 +                                                              
+      222 +.table-wrap {                                                 
+      223 +  overflow-x: auto;                                           
+      224 +  border: 1px solid var(--border);                            
+      225 +  border-radius: 6px;                                         
+      226 +}                                                             
+      227 +table {                                                       
+      228 +  border-collapse: collapse;                                  
+      229 +  width: 100%;                                                
+      230 +  font-size: 14px;                                            
+      231 +}                                                             
+      232 +th,                                                           
+      233 +td {                                                          
+      234 +  padding: 6px 10px;                                          
+      235 +  border-bottom: 1px solid var(--border);                     
+      236 +  text-align: left;                                           
+      237 +  white-space: nowrap;                                        
+      238 +}                                                             
+      239 +th {                                                          
+      240 +  background: var(--code-bg);                                 
+      241 +  font-weight: 600;                                           
+      242 +  position: sticky;                                           
+      243 +  top: 0;                                                     
+      244 +}                                                             
+      245 +tbody tr:last-child td {                                      
+      246 +  border-bottom: none;                                        
+      247 +}                                                             
+      248 +.num {                                                        
+      249 +  text-align: right;                                          
+      250 +  font-variant-numeric: tabular-nums;                         
+      251 +}                                                             
+      252 +td.null {                                                     
+      253 +  color: var(--muted);                                        
+      254 +}                                                             
+      255 +                                                              
+      256 +.sql-panel {                                                  
+      257 +  margin-top: 16px;                                           
+      258 +  border-top: 1px solid var(--border);                        
+      259 +  padding-top: 12px;                                          
+      260 +}                                                             
+      261 +.sql-panel summary {                                          
+      262 +  cursor: pointer;                                            
+      263 +  font-weight: 600;                                           
+      264 +  color: var(--accent);                                       
+      265 +}                                                             
+      266 +.sql-panel ul {                                               
+      267 +  margin: 0 0 8px;                                            
+      268 +  padding-left: 20px;                                         
+      269 +}                                                             
+      270 +                                                              
+      271  code,
+       99 -.counter {                                                    
+      272 +pre {                                                         
+      273    font-family: var(--mono);
+      101 -  display: inline-flex;                                       
+      102 -  border-radius: 4px;                                         
+      103 -  color: var(--text-h);                                       
+      274 +  font-size: 13px;                                            
+      275  }
+      105 -                                                              
+      276  code {
+      107 -  font-size: 15px;                                            
+      108 -  line-height: 135%;                                          
+      109 -  padding: 4px 8px;                                           
+      277    background: var(--code-bg);
+      278 +  padding: 1px 4px;                                           
+      279 +  border-radius: 4px;                                         
+      280  }
+      281 +pre {                                                         
+      282 +  background: var(--code-bg);                                 
+      283 +  padding: 12px;                                              
+      284 +  border-radius: 6px;                                         
+      285 +  overflow-x: auto;                                           
+      286 +  white-space: pre-wrap;                                      
+      287 +  margin: 0;                                                  
+      288 +}                                                             
+      289 +pre code {                                                    
+      290 +  padding: 0;                                                 
+      291 +  background: none;                                           
+      292 +}                                                             
+
+⏺ Using index keys for headers (SQL can return duplicate column names), then the
+  tests:
+
+⏺ Bash(sed -i '' 's/<th key={column} scope/<th key={i} scope/'
+      src/components/ResultTable.tsx && cat > src/test/setup.ts <<'EOF'
+      import '@testing-library/jest-dom/vite…)
+  ⎿  Updated frontend/src/components/ResultTable.tsx (+1 -1)
+      27            <thead>
+      28              <tr>
+      29                {columns.map((column, i) => (
+      30 -                <th key={column} scope="col" className={numeric
+         -[i] ? 'num' : undefined}>                                      
+      30 +                <th key={i} scope="col" className={numeric[i] ?
+         + 'num' : undefined}>                                           
+      31                    {column}
+      32                  </th>
+      33                ))}
+  ⎿  Created frontend/src/test/setup.ts (+8 -0)
+      1 +import '@testing-library/jest-dom/vitest'                       
+      2 +import { cleanup } from '@testing-library/react'                
+      3 +import { afterEach, vi } from 'vitest'                          
+      4 +                                                                
+      5 +afterEach(() => {                                               
+      6 +  cleanup()                                                     
+      7 +  vi.unstubAllGlobals()                                         
+      8 +})                                                              
+
+⏺ Write(frontend/src/App.test.tsx)
+  ⎿  Wrote 233 lines to frontend/src/App.test.tsx
+      1 // Offline UI tests: fetch is replaced with canned /api/ask respo
+        nses, so no request leaves the
+      2 // test process and no model call is made.
+      3 import { render, screen, within } from '@testing-library/react'
+      4 import userEvent from '@testing-library/user-event'
+      6 import App from './App'
+      7 import type { AskResponse } from './types'
+      8
+      9 const SQL = 'SELECT loan_type, AVG(loan_amount) AS mean_loan_amou
+        nt FROM loans WHERE action_taken = 1 GROUP BY 1'
+     … +275 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ All 15 pass. Now lint, build and the backend suite:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Everything passes. I'll add a short frontend section to the README so the run
+  and test steps are written down:
+⏺ Bash(python3 - <<'EOF'
+      p='README.md'; s=open(p).read()…)
+  ⎿  Updated README.md (+22 -1)
+      17  
+      18  Will be implemented:
+      19  - Plain-language answers for other result types, and user-facin
+          g caveats
+      20 -- React interface                                              
+      20 +- React interface: question form, summary, results table, SQL p
+         +anel and every response status (in progress; FastAPI does not s
+         +erve the built frontend yet)                                   
+      21  - Broader question evaluation
+      22  
+      23  
+     ...
+       92  
+       93  The flag takes precedence over the environment variable. See `
+           docs/decisions.md` for why.
+       94  
+       95 +## Run the frontend (development)                             
+       96 +                                                              
+       97 +Requires Node 20 or newer. Start the API server first (see abo
+          +ve), then:                                                    
+       98 +                                                              
+       99 +```bash                                                       
+      100 +cd frontend                                                   
+      101 +npm install                                                   
+      102 +npm run dev                                                   
+      103 +```                                                           
+      104 +                                                              
+      105 +Open the URL Vite prints. The dev server proxies `/api` to `ht
+          +tp://127.0.0.1:8000`; set `API_TARGET` to point it elsewhere. 
+          +Each question asked in the UI is one live, charged API call.  
+      106 +                                                              
+      107 +Frontend checks (offline: `fetch` is mocked, so no request rea
+          +ches the API):                                                
+      108 +                                                              
+      109 +```bash                                                       
+      110 +cd frontend                                                   
+      111 +npm test                                                      
+      112 +npm run lint                                                  
+      113 +npm run build                                                 
+      114 +```                                                           
+      115 +                                                              
+      116  ## Check the SQL against independent reference values
+      117  
+      118  ```bash
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Bash(sed -i '' 's/Requires Node 20 or newer. Start the API/Requires Node 22.12
+      or newer. Start the API/' README.md && grep -n "Node 22" README.md)
+  ⎿  Updated README.md (+1 -1)
+       94  
+       95  ## Run the frontend (development)
+       96  
+       97 -Requires Node 20 or newer. Start the API server first (see abo
+          -ve), then:                                                    
+       97 +Requires Node 22.12 or newer. Start the API server first (see 
+          +above), then:                                                 
+       98  
+       99  ```bash
+      100  cd frontend
+
+⏺ I reviewed the starter and fixed the problems. The results table is in, every
+  response state is handled, and lint, build and both test suites pass. I
+  haven't run the UI in a browser against the live backend, so the proxy is only
+  checked by the build, not by a real request.
+
+  Problems in the starter
+
+  1. No /api proxy. In dev, fetch('/api/ask') went to the Vite server instead of
+     FastAPI. Vite can answer that with index.html and HTTP 200, so
+     response.json() failed with a confusing Unexpected token '<'. The original
+     code had no handling for a reply that isn't JSON.
+  2. The fallback note looked like the answer. answer_text ?? answer_note
+     displayed answer_note ("No plain-language summary is available…") as if it
+     were the summary. It's the backend explaining why there is no summary, so
+     it now appears as a muted note.
+  3. No message for an empty result. A query that returned no rows showed
+     "rows": [] in the JSON block.
+  4. Caveats were never shown. explanation, assumptions and the verified
+     population came back from the API but weren't displayed. Your decisions.md
+     says that if a choice affects the answer, the answer should say so.
+  5. Failures had no context. sql_rejected, population_mismatch, model_error and
+     the rest all showed the same "Could not complete…". The refusal message
+     had no heading. Clarification options were plain text you couldn't click.
+  6. Leftovers from the Vite template. App.css was the Vite demo stylesheet
+     (.hero, #next-steps and so on), and index.css centred all text and fixed
+     #root at 1126px. There were unused images, the page title was frontend, and
+     the form label had a typo ("Ask ne about the mortgage data :)").
+  7. Smaller issues:
+     - AnswerPanel, SqlPanel and ResultTable were empty files.
+     - The 503 Retry-After header was ignored.
+     - The 2,000-character error said "under 2,001 characters".
+     - catch (error) shadowed the error state variable.
+
+  What I changed
+
+  - Proxy: vite.config.ts (frontend/vite.config.ts) sends /api to
+    127.0.0.1:8000; set API_TARGET to point it elsewhere. The same file now
+    holds the test config.
+  - API client: api.ts (frontend/src/api.ts) has its own message for each
+    failure: 422, 503 (using Retry-After), other HTTP codes, a non-JSON reply,
+    and no connection.
+  - ResultTable.tsx (frontend/src/components/ResultTable.tsx): shows the
+    empty-result message, a warning when rows were cut off, numeric columns
+    aligned right, and nulls as a dash. Header keys use the column index because
+    SQL can return duplicate column names.
+  - Number display: format.ts (frontend/src/format.ts) only shortens long
+    decimals. Whole numbers aren't grouped with commas, because many HMDA
+    columns are codes.
+  - AnswerPanel.tsx (frontend/src/components/AnswerPanel.tsx): one view per
+    status. Failure headings only name the step that stopped the request; the
+    detail text is always the backend's own error.message.
+  - Clarifications: clicking an option adds it to your question but doesn't send
+    it, so you decide when to make the next paid call.
+  - SqlPanel.tsx (frontend/src/components/SqlPanel.tsx): a collapsible "How this
+    was answered" section with the explanation, assumptions, population and
+    SQL. The population is shown exactly as the backend reports it (action_taken
+    in (1)), with no code labels added in the frontend.
+  - Styling: index.css (frontend/src/index.css) is a simple, neutral stylesheet
+    with light and dark modes. Cmd/Ctrl+Enter submits the question.
+  - README: added a frontend section on how to run the dev server and the
+    checks.
+
+  Results
+
+  - UI tests: 15 offline tests in App.test.tsx (frontend/src/App.test.tsx), all
+    passing. fetch is stubbed, so nothing reaches the API. They cover:
+    - an answered question with its summary, table and SQL
+    - the loading state
+    - empty results, the fallback note and truncated results
+    - clarification and refusal
+    - a pipeline error returned with HTTP 200
+    - 422, 503, 500, a non-JSON reply and no connection
+    - the previous result being cleared, and a whitespace-only question being
+      blocked
+  - Lint and build: npm run lint is clean and npm run build succeeds.
+  - Backend: 284 tests passed, with no live calls.
+
+  I added vitest, jsdom and Testing Library as dev dependencies and a test
+  script. Vitest 5 needs Node 22.12 or newer (you have 26). Nothing is committed
+  yet.
+
+  Your decisions.md says FastAPI will serve the built frontend; that isn't wired
+  up yet.

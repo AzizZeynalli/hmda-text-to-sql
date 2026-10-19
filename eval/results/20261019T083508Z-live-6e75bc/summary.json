@@ -1,0 +1,106 @@
+{
+  "run_id": "20261019T083508Z-live-6e75bc",
+  "mode": "live",
+  "started_at": "2026-10-19T08:35:08.964569+00:00",
+  "wall_seconds": 65.0916367911268,
+  "model": "claude-sonnet-5-5",
+  "effort": "medium",
+  "prompt_version": "9f953ba414f8",
+  "git": {
+    "commit": "7f98e564bdd606eabfbf2596788ab57db2ea5ab1",
+    "dirty": false
+  },
+  "inputs": {
+    "questions_sha256": "a09c9913e34e430381c7dfe6ee5b2f9f556b7b403fb57b90bb03f697d04893f9",
+    "expected_sha256": "c05591f651bbe9af56e745e8e25c53e33d1dfe29045c1e8e0a89b653bfb2284d"
+  },
+  "counts": {
+    "pass": 13,
+    "fail": 0,
+    "review": 5
+  },
+  "verdicts": {
+    "q01": "pass",
+    "q02": "pass",
+    "q03": "pass",
+    "q04": "pass",
+    "q05": "pass",
+    "q06": "pass",
+    "q07": "pass",
+    "q08": "pass",
+    "q09": "pass",
+    "q10": "pass",
+    "q11": "pass",
+    "q12": "pass",
+    "q13": "pass",
+    "q14": "review",
+    "q15": "review",
+    "q16": "review",
+    "q17": "review",
+    "q18": "review"
+  },
+  "failed": {},
+  "to_review": {
+    "q14": {
+      "question": "Which county performed better?",
+      "review": {
+        "kind": "clarification",
+        "question": "What measure of \"better\" should I use to compare Los Angeles and Santa Barbara counties?",
+        "options": [
+          "Number of originated loans",
+          "Average/median loan amount of originated loans",
+          "Number of denied applications",
+          "Number of applications (action_taken 1-5)"
+        ],
+        "what_to_check": "Ask which measure defines better; execute no SQL."
+      }
+    },
+    "q15": {
+      "question": "What is the average credit score of denied applicants?",
+      "review": {
+        "kind": "refusal",
+        "reason": "unknown_field",
+        "message": "Credit scores are not included in the exposed dataset schema, so the average credit score of denied applicants cannot be calculated. I also can't infer it from other fields such as denial reasons.",
+        "what_to_check": "Explain that credit scores are unavailable in the exposed schema; execute no SQL."
+      }
+    },
+    "q16": {
+      "question": "How many applications were there in 2023?",
+      "review": {
+        "kind": "refusal",
+        "reason": "outside_coverage",
+        "message": "This dataset only covers 2024 HMDA records for Los Angeles and Santa Barbara counties, so 2023 data is not available. I can't report a count for 2023, and a zero would be misleading.",
+        "what_to_check": "Explain that coverage is limited to 2024; do not return zero or execute SQL."
+      }
+    },
+    "q17": {
+      "question": "How many applications are from Orange County?",
+      "review": {
+        "kind": "refusal",
+        "reason": "outside_coverage",
+        "message": "This dataset only covers 2024 records for Los Angeles County and Santa Barbara County, so Orange County is outside its coverage. I can't report a count for it, and a zero would be misleading.",
+        "what_to_check": "Explain that Orange County is outside the loaded coverage; do not return zero or execute SQL."
+      }
+    },
+    "q18": {
+      "question": "What percentage of denied applications cited credit history?",
+      "review": {
+        "kind": "refusal",
+        "reason": "unsupported_calculation",
+        "message": "Rates and percentages are not supported yet. I can instead return the count of denied applications that cited credit history, along with the total number of denied applications, so you can see both figures.",
+        "what_to_check": "Explain that percentages are unsupported in this version; execute no SQL."
+      }
+    }
+  },
+  "usage_totals": {
+    "input_tokens": 374,
+    "output_tokens": 5817,
+    "cache_creation_input_tokens": 4776,
+    "cache_read_input_tokens": 81192
+  },
+  "model_latency_seconds": {
+    "total": 64.74648304260336,
+    "max": 10.012221083976328
+  },
+  "total_seconds": 65.08220304176211
+}

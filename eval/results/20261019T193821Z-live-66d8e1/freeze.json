@@ -1,0 +1,16 @@
+{
+  "frozen_at": "2026-10-19T19:38:11.977304+00:00",
+  "commit": "5f24277a11903cf96ab51a30a9aeb4e8db0ebc89",
+  "frozen_inputs": {
+    "eval/supplementary_questions.json": "e9152a55cb38b7b01a1cb300b28625370ef8da7348efdd3e958cc8d3da871680",
+    "eval/supplementary_expected_results.json": "a76573fed80292059be184daeb2821b978ed4d0f59cfe95022f78be885ff1e37"
+  },
+  "uncommitted_files": {
+    "eval/compute_expected.py": "4af77470c382c2cab9ac4c466d1462de3d605ec0a1ef63a48908695cb1796355",
+    "eval/run_eval.py": "203249cec71447553ce81b8d463900f0ba9ad82695f4630d9df0feb3b8cbfc9c",
+    "tests/test_eval_runner.py": "6624326c969ecd20d46403f881328790b55ae528cdc0ab224086f4c0d1e68c74",
+    "eval/supplementary_expected_results.json": "a76573fed80292059be184daeb2821b978ed4d0f59cfe95022f78be885ff1e37",
+    "eval/supplementary_questions.json": "e9152a55cb38b7b01a1cb300b28625370ef8da7348efdd3e958cc8d3da871680"
+  },
+  "dataset_sha256": "13a8440eea7b275b08810d81453ebe47309937e707ab1eae0679dafd6b4f2cf8"
+}

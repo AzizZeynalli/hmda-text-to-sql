@@ -1,12 +1,14 @@
-"""Compute the numerical expected answers (q01-q13) straight from the raw CSV.
+"""Compute the numerical expected answers straight from the raw CSV.
 
 Usage:
     .venv/bin/python eval/compute_expected.py           # compare with expected_results.json
     .venv/bin/python eval/compute_expected.py --write   # rewrite q01-q13 in expected_results.json
+    .venv/bin/python eval/compute_expected.py --set supplementary [--write]
+                                                        # s01-s03 in supplementary_expected_results.json
 
 Like reference_checks.py, whose row validation and denial-reason rules it reuses, this uses only
 the standard library and never touches DuckDB or the app pipeline. Entries it does not compute
-(the clarification and refusal questions, q14-q18) are left exactly as they are.
+(the clarification and refusal questions: q14-q18, s04-s06) are left exactly as they are.
 """
 import argparse
 import json
@@ -18,7 +20,9 @@ from pathlib import Path
 
 import reference_checks as rc
 
-EXPECTED_PATH = Path(__file__).resolve().parent / "expected_results.json"
+EVAL_DIR = Path(__file__).resolve().parent
+EXPECTED_PATH = EVAL_DIR / "expected_results.json"
+SUPPLEMENTARY_EXPECTED_PATH = EVAL_DIR / "supplementary_expected_results.json"
 
 LOS_ANGELES = "06037"
 SANTA_BARBARA = "06083"
@@ -153,6 +157,42 @@ def compute():
     return {qid: expected[qid] for qid in sorted(expected)}
 
 
+def compute_supplementary():
+    """Return {question_id: expected entry} for the supplementary numerical questions s01-s03."""
+    originated_la_va = 0
+    purchased_sb = 0
+    originated_sb_conventional_amounts = []
+
+    for line_number, row in rc.read_rows():
+        if row["county_code"] not in county_names:
+            raise ValueError(f"line {line_number}: unexpected county_code {row['county_code']!r}")
+        action, loan_type, county = row["action_taken"], row["loan_type"], row["county_code"]
+
+        if action == "1" and loan_type == "3" and county == LOS_ANGELES:
+            originated_la_va += 1
+        if action == "6" and county == SANTA_BARBARA:
+            purchased_sb += 1
+        if action == "1" and loan_type == "1" and county == SANTA_BARBARA:
+            originated_sb_conventional_amounts.append(float(row["loan_amount"]))
+
+    return {
+        "s01": {"status": "answered", "record_count": originated_la_va},
+        "s02": {"status": "answered", "record_count": purchased_sb},
+        "s03": {
+            "status": "answered",
+            "mean_tolerance_dollars": MEAN_TOLERANCE_DOLLARS,
+            **amount_stats(originated_sb_conventional_amounts),
+        },
+    }
+
+
+# --set name -> (expected results file, function computing its numerical entries)
+SETS = {
+    "main": (EXPECTED_PATH, lambda: compute()),
+    "supplementary": (SUPPLEMENTARY_EXPECTED_PATH, lambda: compute_supplementary()),
+}
+
+
 def differences(computed, stored, path, tolerance=None):
     """List human-readable differences; means compare within the entry's tolerance."""
     if isinstance(computed, dict) and isinstance(stored, dict):
@@ -160,9 +200,9 @@ def differences(computed, stored, path, tolerance=None):
         found = []
         for key in computed.keys() | stored.keys():
             if key not in stored:
-                found.append(f"{path}.{key}: missing from expected_results.json (computed {computed[key]!r})")
+                found.append(f"{path}.{key}: missing from the expected file (computed {computed[key]!r})")
             elif key not in computed:
-                found.append(f"{path}.{key}: in expected_results.json but not computed ({stored[key]!r})")
+                found.append(f"{path}.{key}: in the expected file but not computed ({stored[key]!r})")
             else:
                 found += differences(computed[key], stored[key], f"{path}.{key}", tolerance)
         return sorted(found)
@@ -172,7 +212,7 @@ def differences(computed, stored, path, tolerance=None):
     else:
         # 455000 and 455000.0 are equal; True and 1 are not.
         same = computed == stored and isinstance(computed, bool) == isinstance(stored, bool)
-    return [] if same else [f"{path}: expected_results.json has {stored!r}, CSV gives {computed!r}"]
+    return [] if same else [f"{path}: the expected file has {stored!r}, CSV gives {computed!r}"]
 
 
 def to_json(data):
@@ -190,17 +230,21 @@ def main(argv=None):
     parser.add_argument(
         "--write",
         action="store_true",
-        help="replace the q01-q13 entries in expected_results.json with the computed values",
+        help="replace the computed entries in the expected results file with the computed values",
     )
+    parser.add_argument("--set", choices=sorted(SETS), default="main",
+                        help="question set: main (q01-q13) or supplementary (s01-s03)")
     args = parser.parse_args(argv)
 
-    stored = json.loads(EXPECTED_PATH.read_text(encoding="utf-8"))
-    computed = compute()
+    expected_path, compute_set = SETS[args.set]
+    text = expected_path.read_text(encoding="utf-8") if expected_path.exists() else ""
+    stored = json.loads(text) if text.strip() else {}
+    computed = compute_set()
 
     problems = []
     for qid, entry in computed.items():
         if qid not in stored:
-            problems.append(f"{qid}: missing from expected_results.json")
+            problems.append(f"{qid}: missing from {expected_path.name}")
         else:
             problems += differences(entry, stored[qid], qid)
 
@@ -208,20 +252,20 @@ def main(argv=None):
         # Keep the file's question order; computed entries replace stored ones, others stay as-is.
         updated = {qid: computed.get(qid, entry) for qid, entry in stored.items()}
         updated.update({qid: entry for qid, entry in computed.items() if qid not in stored})
-        EXPECTED_PATH.write_text(to_json(updated), encoding="utf-8")
-        print(f"Wrote {', '.join(computed)} to {EXPECTED_PATH.name}; other entries left unchanged.")
+        expected_path.write_text(to_json(updated), encoding="utf-8")
+        print(f"Wrote {', '.join(computed)} to {expected_path.name}; other entries left unchanged.")
         for problem in problems:
             print(" - updated", problem)
         return
 
     if problems:
-        print(f"{EXPECTED_PATH.name} differs from the values computed from the CSV:")
+        print(f"{expected_path.name} differs from the values computed from the CSV:")
         for problem in problems:
             print(" -", problem)
-        print("Rerun with --write to replace q01-q13 with the computed values.")
+        print(f"Rerun with --write to replace {', '.join(computed)} with the computed values.")
         raise SystemExit(1)
 
-    print(f"{EXPECTED_PATH.name} matches the CSV for {', '.join(computed)}.")
+    print(f"{expected_path.name} matches the CSV for {', '.join(computed)}.")
 
 
 if __name__ == "__main__":

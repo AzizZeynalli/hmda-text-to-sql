@@ -4,6 +4,8 @@ Usage:
     .venv/bin/python eval/run_eval.py --replies eval/offline_replies.json   # offline, scripted model
     .venv/bin/python eval/run_eval.py --live                                # one charged API call per question
     options: --only q01,q10   --out DIR (default data/eval_runs)
+             --questions FILE --expected FILE (default questions.json and expected_results.json;
+             e.g. supplementary_questions.json and supplementary_expected_results.json)
 
 One of --replies or --live is required, so a run never calls the API by accident. Each question
 goes through pipeline.answer_question exactly as in the app: one model call, no retries.
@@ -515,7 +517,8 @@ def summarize(records, *, run_id, mode, model, context, started_at, wall_seconds
         "effort": model.effort,
         "prompt_version": context.version,
         "git": _git_commit(),
-        "inputs": {"questions_sha256": _sha256(questions_path), "expected_sha256": _sha256(expected_path)},
+        "inputs": {"questions": Path(questions_path).name, "questions_sha256": _sha256(questions_path),
+                   "expected": Path(expected_path).name, "expected_sha256": _sha256(expected_path)},
         "counts": {verdict: list(verdicts.values()).count(verdict) for verdict in ("pass", "fail", "review")},
         "verdicts": verdicts,
         "failed": {
@@ -531,7 +534,8 @@ def summarize(records, *, run_id, mode, model, context, started_at, wall_seconds
     }
 
 
-def run(questions, expected, *, guard, model, context, out_dir, mode):
+def run(questions, expected, *, guard, model, context, out_dir, mode,
+        questions_path=QUESTIONS_PATH, expected_path=EXPECTED_PATH):
     started_at = datetime.now(timezone.utc)
     run_id = f"{started_at:%Y%m%dT%H%M%SZ}-{mode}-{uuid.uuid4().hex[:6]}"
     run_dir = Path(out_dir) / run_id
@@ -550,7 +554,8 @@ def run(questions, expected, *, guard, model, context, out_dir, mode):
             report_line(record)
 
     summary = summarize(records, run_id=run_id, mode=mode, model=model, context=context,
-                        started_at=started_at.isoformat(), wall_seconds=time.monotonic() - start)
+                        started_at=started_at.isoformat(), wall_seconds=time.monotonic() - start,
+                        questions_path=questions_path, expected_path=expected_path)
     (run_dir / "summary.json").write_text(json.dumps(summary, indent=2, default=_jsonable) + "\n",
                                           encoding="utf-8")
     return run_dir, records, summary
@@ -592,9 +597,11 @@ def main(argv=None):
     mode.add_argument("--live", action="store_true", help="call the live model (one charged call per question)")
     parser.add_argument("--only", help="comma-separated question ids, e.g. q01,q10")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT_DIR, help="directory for run folders")
+    parser.add_argument("--questions", type=Path, default=QUESTIONS_PATH, help="questions file")
+    parser.add_argument("--expected", type=Path, default=EXPECTED_PATH, help="expected results file")
     args = parser.parse_args(argv)
 
-    questions, expected = load_inputs()
+    questions, expected = load_inputs(args.questions, args.expected)
     if args.only:
         wanted = [qid.strip() for qid in args.only.split(",") if qid.strip()]
         unknown = set(wanted) - {question["id"] for question in questions}
@@ -615,7 +622,8 @@ def main(argv=None):
         model = load_replies(args.replies, questions)
 
     run_dir, _, summary = run(questions, expected, guard=guard, model=model, context=context,
-                              out_dir=args.out, mode="live" if args.live else "offline")
+                              out_dir=args.out, mode="live" if args.live else "offline",
+                              questions_path=args.questions, expected_path=args.expected)
     counts = summary["counts"]
     print(f"\n{counts['pass']} passed, {counts['fail']} failed, {counts['review']} to review "
           f"(model {summary['model']}, prompt {summary['prompt_version']})")

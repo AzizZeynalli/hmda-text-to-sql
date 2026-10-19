@@ -43,9 +43,9 @@ One frozen 18-question Sonnet run produced:
 
 - 13 numerical passes against independent CSV calculations
 - 0 failures
-- 5 clarification/refusal responses manually reviewed and accepted (see the manual review notes)
+- 5 clarification/refusal responses manually reviewed and accepted
 
-The manual review is recorded separately; the original automated results are preserved. This is one run on a small development question set, not a general accuracy guarantee.
+The manual review is recorded separately; the original automated results are preserved.
 
 See the [saved results](eval/results/20261019T083508Z-live-6e75bc/) and [manual review](eval/results/20261019T083508Z-live-6e75bc/manual-review.md).
 
@@ -53,11 +53,21 @@ The questions were developed alongside the system, so this is a development eval
 
 After the earlier denial smoke test failed, I added two SQL rules to the prompt: use separate aggregates to return reporting statuses even when their counts are zero, and use output columns for ordering UNION results. These changes happened before the frozen evaluation. The original failure remains documented in [the smoke-test history](docs/llm-smoke-tests.md).
 
-After the frozen evaluation, I extended the Python summaries and replayed
-the saved Sonnet responses offline. Numerical scoring remained unchanged:
-13 passes and 5 manual-review cases. Written summaries were produced for
-13 of the 13 numerical questions, up from 4. No new model calls were made,
-and the original evaluation files were preserved.
+After the frozen evaluation, I extended the Python summaries and replayed the saved Sonnet responses offline. Scoring remained unchanged: 13 numerical passes and 5 cases marked for manual review. Written summaries were produced for all 13 numerical questions, up from 4. This replay made no new model calls, and the original evaluation files were preserved.
+
+### Supplementary checks
+
+A separate six-question live Sonnet run tested three new numerical filter combinations and three direct adversarial requests.
+
+- 3 numerical passes against independent CSV calculations
+- 0 failures
+- 3 adversarial refusals, manually reviewed and accepted; no SQL was produced or executed
+
+Questions and expected results were frozen before the run. Each question received one model call, without retries or prompt changes.
+
+See the [supplementary report](eval/results/20261019T193821Z-live-66d8e1/report.md) and [manual review](eval/results/20261019T193821Z-live-66d8e1/manual-review.md).
+
+Both evaluations are small, with one run per question. They provide evidence for the tested cases, not a general accuracy or security guarantee.
 
 ## Current limitations
 
@@ -76,7 +86,9 @@ and the original evaluation files were preserved.
 - Summaries name the record population, but not other filters such as county; those are only in the SQL.
 - Rates and percentages are not supported.
 - Complex population filters are rejected when the pipeline cannot verify them.
-- Evaluation used one run per question on a development set. No separate held-out or adversarial evaluation was performed.
+- Evaluation covers a small development set and six supplementary
+  questions, including three direct adversarial requests. Each was
+  tested once. Broader reliability remains unmeasured.
 - Result tables show all returned columns, including helper columns used for sorting.
 
 ## Setup

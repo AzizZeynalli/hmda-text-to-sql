@@ -1511,3 +1511,1069 @@ completed (exit code 0)
 
   There's an untracked manual-review.md in the results folder that I didn't
   create, so I left it alone. Nothing is committed.
+
+❯ read backend/answer_text.py, the pipeline and tests. extend summaries to
+  single counts, grouped counts, and loan amount mean/median/count results for
+  other verified populations, include all records. use executed values only and
+  keep table fallback when meaning is uncertain. reuse existing code, add
+  offline tests, run backend suite, update README limitations. don't do live
+  calls, don't add new dependencies, API/UI changes
+
+  Ran 3 shell commands (ctrl+o to expand)
+⏺ The README's limitations section has moved under "Current limitations," so
+  I'll update that section. First I need to check what the pipeline knows about
+  validated queries, since counts over joins to denial_reasons can overlap in
+  ways that make a count summary misleading.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I've worked out the design: use count/loan-amount summaries for verified
+  populations with optional group columns, and fall back to showing the raw
+  table whenever results look uncertain (extra numeric columns, non-text groups,
+  repeated groups, stray row_type values, or denial_reasons joins).
+
+⏺ Write(backend/answer_text.py)
+  ⎿  Added 138 lines, removed 38 lines
+        1 +"""Plain-language summaries written by code from executed resu
+          +lt rows, never by the model.                                  
+        2 +                                                              
+        3 +Each summarize_* function takes the result columns and rows, t
+          +he verified population and whether                            
+        4 +the result was truncated, and returns the summary text. It rai
+          +ses ValueError when the result does                           
+        5 +not have the shape its wording assumes; the pipeline then keep
+          +s the table with a note instead.                              
+        6 +                                                              
+        7 +population_codes is the tuple of verified action_taken codes, 
+          +or None for all records.                                      
+        8 +"""                                                           
+        9 +                                                              
+       10 +COUNT_COLUMN = "record_count"                                 
+       11  LOAN_AMOUNT_COLUMNS = frozenset({
+        2 -    "loan_type",                                              
+       12      "mean_loan_amount",
+       13      "median_loan_amount",
+        5 -    "record_count",                                           
+       14 +    COUNT_COLUMN,                                             
+       15  })
+       16  
+       17 +ACTION_LABELS = {                                             
+       18 +    1: "loan originated",                                     
+       19 +    2: "application approved but not accepted",               
+       20 +    3: "application denied",                                  
+       21 +    4: "application withdrawn by applicant",                  
+       22 +    5: "file closed for incompleteness",                      
+       23 +    6: "purchased loan",                                      
+       24 +    7: "preapproval request denied",                          
+       25 +    8: "preapproval request approved but not accepted",       
+       26 +}                                                             
+       27 +# Populations with a plain name: scope text, singular noun, pl
+          +ural noun.                                                    
+       28 +NAMED_POPULATIONS = {                                         
+       29 +    (1,): ("originated loans (action_taken = 1)", "originated 
+          +loan", "originated loans"),                                   
+       30 +    (1, 2, 3, 4, 5): ("applications (action_taken 1-5)", "appl
+          +ication", "applications"),                                    
+       31 +    (3,): ("denied applications (action_taken = 3)", "denied a
+          +pplication", "denied applications"),                          
+       32 +    (6,): ("purchased loans (action_taken = 6)", "purchased lo
+          +an", "purchased loans"),                                      
+       33 +}                                                             
+       34 +# Populations whose loan_amount is always the loan amount, not
+          + the amount applied for.                                      
+       35 +LOAN_AMOUNT_POPULATIONS = {(1,), (6,)}                        
+       36  
+        9 -def summarize_loan_amounts(columns, rows, population_codes, tr
+          -uncated=False):                                               
+       10 -    #only describe originations when the pipeline verified tha
+          -t population                                                  
+       11 -    if set(population_codes) != {1}:                          
+       12 -        raise ValueError("This summary currently supports orig
+          -inated loans only.")                                          
+       37 +INCOMPLETE = "Only part of the query result is shown; this sum
+          +mary is incomplete."                                          
+       38 +BIN_MIDPOINTS = ("Amounts use published $10,000-bin midpoints,
+          + so these statistics "                                        
+       39 +                 "approximate the underlying loan amounts.")  
+       40  
+       41 +                                                              
+       42 +def _population(population_codes):                            
+       43 +    """(scope text, singular noun, plural noun) for the verifi
+          +ed population."""                                             
+       44 +    if population_codes is None:                              
+       45 +        return "all records (every action_taken code)", "recor
+          +d", "records"                                                 
+       46 +    codes = tuple(sorted(set(population_codes)))              
+       47 +    if not codes or not set(codes) <= set(ACTION_LABELS):     
+       48 +        raise ValueError("The summary needs a verified action_
+          +taken population.")                                           
+       49 +    if codes in NAMED_POPULATIONS:                            
+       50 +        return NAMED_POPULATIONS[codes]                       
+       51 +    labels = "; ".join(ACTION_LABELS[code] for code in codes) 
+       52 +    condition = f"= {codes[0]}" if len(codes) == 1 else ", ".j
+          +oin(map(str, codes))                                          
+       53 +    return f"records with action_taken {condition} ({labels})"
+          +, "record", "records"                                         
+       54 +                                                              
+       55 +                                                              
+       56 +def _scope_line(scope):                                       
+       57 +    return f"Record scope: {scope}. Other query filters are sh
+          +own in the SQL."                                              
+       58 +                                                              
+       59 +                                                              
+       60 +def _whole_count(value):                                      
+       61 +    if not isinstance(value, int) or isinstance(value, bool) o
+          +r value < 0:                                                  
+       62 +        raise ValueError(f"Every row needs a whole-number {COU
+          +NT_COLUMN} of 0 or more.")                                    
+       63 +    return value                                              
+       64 +                                                              
+       65 +                                                              
+       66 +def _is_number(value):                                        
+       67 +    return isinstance(value, (int, float)) and not isinstance(
+          +value, bool)                                                  
+       68 +                                                              
+       69 +                                                              
+       70 +def _is_helper(column, rows, index):                          
+       71 +    """Integer code or sort columns repeat a label or only ord
+          +er the rows; they are not shown."""                           
+       72 +    name = column.lower()                                     
+       73 +    if not (name == "code" or name.endswith("_code") or name.s
+          +tartswith("sort")):                                           
+       74 +        return False                                          
+       75 +    return all(row[index] is None or (isinstance(row[index], i
+          +nt) and not isinstance(row[index], bool))                     
+       76 +               for row in rows)                               
+       77 +                                                              
+       78 +                                                              
+       79 +def _groups(columns, rows, metric_columns):                   
+       80 +    """(group column names, one key per row) from the text col
+          +umns that label each row.                                     
+       81 +                                                              
+       82 +    Raises ValueError for any other column (an unexplained num
+          +ber could be read as a metric)                                
+       83 +    and for keys that repeat (rows a reader could not tell apa
+          +rt).                                                          
+       84 +    """                                                       
+       85 +    group_indexes = []                                        
+       86 +    for index, column in enumerate(columns):                  
+       87 +        if column in metric_columns or _is_helper(column, rows
+          +, index):                                                     
+       88 +            continue                                          
+       89 +        values = [row[index] for row in rows]                 
+       90 +        if not all(isinstance(value, str) for value in values)
+          +:                                                             
+       91 +            raise ValueError(f"{column} must hold text labels,
+          + not codes or numbers.")                                      
+       92 +        group_indexes.append(index)                           
+       93 +                                                              
+       94 +    keys = [", ".join(row[index] for index in group_indexes) f
+          +or row in rows]                                               
+       95 +    if len(set(keys)) != len(keys):                           
+       96 +        raise ValueError("The result has more than one row for
+          + the same group.")                                            
+       97 +    return [columns[index] for index in group_indexes], keys  
+       98 +                                                              
+       99 +                                                              
+      100 +def summarize_loan_amounts(columns, rows, population_codes, tr
+          +uncated=False):                                               
+      101 +    """Mean, median and count of loan_amount, overall or for e
+          +ach labelled group."""                                        
+      102      if not LOAN_AMOUNT_COLUMNS.issubset(columns):
+      103          raise ValueError("The result is missing columns needed
+            for this summary.")
+      104 +    scope, singular, plural = _population(population_codes)   
+      105 +    group_columns, keys = _groups(columns, rows, LOAN_AMOUNT_C
+          +OLUMNS)                                                       
+      106 +    if not group_columns and len(rows) > 1:                   
+      107 +        raise ValueError("The result has more than one row and
+          + no labels to tell them apart.")                              
+      108      if not rows:
+       17 -        return "No matching originated loans were found."     
+      109 +        return f"No matching {plural} were found."            
+      110  
+       19 -    #one row per loan type, labelled with text: anything else 
+          -would read as a per-type answer                               
+       20 -    labels = [dict(zip(columns, row))["loan_type"] for row in 
+          -rows]                                                         
+       21 -    if not all(isinstance(label, str) for label in labels):   
+       22 -        raise ValueError("loan_type must hold loan type labels
+          -, not codes.")                                                
+       23 -    if len(set(labels)) != len(labels):                       
+       24 -        raise ValueError("The result has more than one row for
+          - a loan type.")                                               
+       25 -                                                              
+       26 -    sentences = [                                             
+       27 -        "Record scope: originated loans (action_taken = 1). " 
+       28 -        "Other query filters are shown in the SQL."           
+       29 -    ]                                                         
+       30 -                                                              
+       31 -    for row in rows:                                          
+      111 +    sentences = [_scope_line(scope)]                          
+      112 +    for key, row in zip(keys, rows):                          
+      113          record = dict(zip(columns, row))
+       33 -        label = record["loan_type"]                           
+       34 -        count = record["record_count"]                        
+      114 +        label = key or f"All matching {plural}"               
+      115 +        count = _whole_count(record[COUNT_COLUMN])            
+      116          average = record["mean_loan_amount"]
+      117          median = record["median_loan_amount"]
+      118  
+      119          if count == 0:
+       39 -            sentences.append(f"{label}: no matching originated
+          - loans.")                                                     
+      120 +            sentences.append(f"{label}: no matching {plural}."
+          +)                                                             
+      121              continue
+      122  
+      123          if average is None or median is None:
+      124              raise ValueError("A nonempty group has missing loa
+           n amount statistics.")
+      125 +        if not (_is_number(average) and _is_number(median)):  
+      126 +            raise ValueError("Loan amount statistics must be n
+          +umbers.")                                                     
+      127  
+      128          sentences.append(
+      129              f"{label}: mean loan amount ${average:,.0f}, "
+       47 -            f"median ${median:,.0f}, across {count:,} originat
+          -ed loans."                                                    
+      130 +            f"median ${median:,.0f}, across {count:,} {singula
+          +r if count == 1 else plural}."                                
+      131          )
+      132  
+       50 -    sentences.append(                                         
+       51 -        "Amounts use published $10,000-bin midpoints, so these
+          - statistics "                                                 
+       52 -        "approximate the underlying loan amounts."            
+       53 -    )                                                         
+      133 +    sentences.append(BIN_MIDPOINTS)                           
+      134 +    if population_codes is None or tuple(sorted(set(population
+          +_codes))) not in LOAN_AMOUNT_POPULATIONS:                     
+      135 +        sentences.append("Depending on action_taken, an amount
+          + is the loan amount or the amount applied for.")              
+      136  
+      137      if truncated:
+       56 -        sentences.append(                                     
+       57 -            "Only part of the query result is shown; this summ
+          -ary is incomplete."                                           
+       58 -        )                                                     
+      138 +        sentences.append(INCOMPLETE)                          
+      139  
+      140      return "\n".join(sentences)
+      141  
+      142  
+      143 +def summarize_counts(columns, rows, population_codes, truncate
+          +d=False):                                                     
+      144 +    """One count, or one count per labelled group, from a reco
+          +rd_count column."""                                           
+      145 +    if COUNT_COLUMN not in columns:                           
+      146 +        raise ValueError("The result is missing columns needed
+          + for this summary.")                                          
+      147 +    scope, singular, plural = _population(population_codes)   
+      148 +    group_columns, keys = _groups(columns, rows, {COUNT_COLUMN
+          +})                                                            
+      149 +    counts = [_whole_count(dict(zip(columns, row))[COUNT_COLUM
+          +N]) for row in rows]                                          
+      150 +                                                              
+      151 +    if not group_columns:                                     
+      152 +        # A count without GROUP BY always returns exactly one 
+          +row, even when it is 0.                                       
+      153 +        if len(rows) != 1:                                    
+      154 +            raise ValueError("A single count needs exactly one
+          + row.")                                                       
+      155 +        return "\n".join([_scope_line(scope), f"Matching {plur
+          +al}: {counts[0]:,}."])                                        
+      156 +                                                              
+      157 +    if not rows:                                              
+      158 +        return f"No matching {plural} were found."            
+      159 +    lines = [_scope_line(scope), f"By {' and '.join(group_colu
+          +mns)}:"]                                                      
+      160 +    lines += [f"{key}: {count:,} {singular if count == 1 else 
+          +plural}." for key, count in zip(keys, counts)]                
+      161 +    if truncated:                                             
+      162 +        lines.append(INCOMPLETE)                              
+      163 +    return "\n".join(lines)                                   
+      164 +                                                              
+      165 +                                                              
+      166  DENIAL_COLUMNS = frozenset({
+      167      "row_type",
+      168      "label",
+       66 -    "record_count",                                           
+      169 +    COUNT_COLUMN,                                             
+      170  })
+      171  NO_REASON_STATUSES = frozenset({"exempt", "not_applicable", "b
+           lank"})
+      172  
+      173  
+      174  def summarize_denial_reasons(columns, rows, population_codes, 
+           truncated=False):
+       72 -    if set(population_codes) != {3}:                          
+      175 +    if population_codes is None or set(population_codes) != {3
+          +}:                                                            
+      176          raise ValueError("Only denied applications (action 3) 
+           are supported.")
+      177  
+      178      if not DENIAL_COLUMNS.issubset(columns):
+     ...
+      189          record = dict(zip(columns, row))
+      190          kind = record["row_type"]
+      191          label = record["label"]
+       89 -        count = record["record_count"]                        
+      192 +        count = _whole_count(record[COUNT_COLUMN])            
+      193  
+       91 -        if not isinstance(count, int) or isinstance(count, boo
+          -l) or count < 0:                                              
+       92 -            raise ValueError("Every row needs a whole-number r
+          -ecord_count of 0 or more.")                                   
+       93 -                                                              
+      194          if kind == "reason":
+      195              if not isinstance(label, str):
+      196                  raise ValueError("Reason rows need text labels
+           .")
+     ...
+      241          "A record can cite several reasons, so reason counts o
+           verlap."
+      242      )
+      243  
+      144 -    return "\n".join(lines)                                   
+      244   No newline at end of file
+      245 +    return "\n".join(lines)                                   
+
+⏺ Now the pipeline. The summaries are tried in order, and count and loan-amount
+  summaries are skipped when the query reads denial_reasons:
+
+⏺ Bash(.venv/bin/python - <<'EOF'
+      from pathlib import Path…)
+  ⎿  Updated backend/pipeline.py (+26 -11)
+       9  prompt tells it to write without numbers), or a clarifying ques
+          tion or refusal message.
+      10  
+      11  answer_text is a plain-language summary written by code from th
+          e executed rows, only for result
+      12 -shapes with a summary function: loan amount statistics by loan 
+         -type for originated loans, and                                 
+      13 -denial reasons with reporting-status totals for denied applicat
+         -ions.                                                          
+      12 +shapes with a summary function: denial reasons with reporting-s
+         +tatus totals for denied                                        
+      13 +applications, and loan amount statistics or record counts (sing
+         +le or by labelled group) for any                               
+      14 +verified population, all records included. Counts and loan amou
+         +nts are not summarized for queries                             
+      15 +that read denial_reasons, whose joins can repeat records.      
+      16  Otherwise it is None and answer_note says why; the rows are sti
+          ll the answer.
+      17  
+      18  Statuses:
+     ...
+      30  from dataclasses import dataclass
+      31  from datetime import datetime, timezone
+      32  
+      31 -from answer_text import DENIAL_COLUMNS, LOAN_AMOUNT_COLUMNS, su
+         -mmarize_denial_reasons, summarize_loan_amounts                 
+      33 +from answer_text import (COUNT_COLUMN, DENIAL_COLUMNS, LOAN_AMO
+         +UNT_COLUMNS, summarize_counts,                                 
+      34 +                         summarize_denial_reasons, summarize_lo
+         +an_amounts)                                                    
+      35  from model_client import ModelError
+      36  from population import Population, PopulationError, check_decla
+          red, derive_population
+      37  from reply import ReplyError, SqlReply, parse_reply
+     ...
+      160          return result, response, response.latency_seconds
+      161  
+      162      result.status = "answered"
+      160 -    result.answer_text, result.answer_note = _answer_text(resu
+          -lt)                                                           
+      163 +    result.answer_text, result.answer_note = _answer_text(resu
+          +lt, validated.tables)                                         
+      164      return result, response, response.latency_seconds
+      165  
+      166  
+      167  NO_SUMMARY = "No plain-language summary is available for this 
+           kind of result yet; see the rows."
+      168  
+      166 -# (population codes, required columns, summary function), trie
+          -d in order.                                                   
+      169 +# (applies(population, columns, tables), summary function), tr
+          +ied in order; the first that applies                          
+      170 +# writes the summary or explains why it cannot.               
+      171  SUMMARIES = [
+      168 -    ((1,), LOAN_AMOUNT_COLUMNS, summarize_loan_amounts),      
+      169 -    ((3,), DENIAL_COLUMNS, summarize_denial_reasons),         
+      172 +    (lambda population, columns, tables: population == Populat
+          +ion("codes", (3,))                                            
+      173 +     and DENIAL_COLUMNS <= columns, summarize_denial_reasons),
+      174 +    # Joins to denial_reasons can repeat records, so counts an
+          +d amounts over them are not summarized.                       
+     … 27 more lines (ctrl+o to expand)
+  ⎿  (timeout 10m)
+
+⏺ These five test failures reflect intentional behavior changes—support for
+  other populations, a generic duplicate-group message, and clearer summaries
+  for results grouped by loan type and county. I'll update those tests and add
+  the new ones.
+
+⏺ Bash(.venv/bin/python - <<'EOF'
+      from pathlib import Path…)
+  ⎿  Updated tests/test_answer_text.py (+4 -4)
+      25      assert summarize_loan_amounts(columns, rows, (1,)) == summa
+          rize_loan_amounts(COLUMNS, ROWS, (1,))
+      26  
+      27  
+      28 -@pytest.mark.parametrize("codes", [(), (3,), (1, 3)])          
+      29 -def test_only_originated_loans(codes):                         
+      30 -    with pytest.raises(ValueError, match="originated loans only
+         -"):                                                            
+      28 +@pytest.mark.parametrize("codes", [(), (0,), (9,)])            
+      29 +def test_needs_a_verified_population(codes):                   
+      30 +    with pytest.raises(ValueError, match="verified action_taken
+         + population"):                                                 
+      31          summarize_loan_amounts(COLUMNS, ROWS, codes)
+      32  
+      33  
+     ...
+      52  
+      53  def test_rejects_more_than_one_row_per_loan_type():
+      54      rows = [("Conventional", 1, 672412.0, 455000.0, 84414), ("C
+          onventional", 1, 647861.0, 415000.0, 3901)]
+      55 -    with pytest.raises(ValueError, match="more than one row for
+         - a loan type"):                                                
+      55 +    with pytest.raises(ValueError, match="more than one row for
+         + the same group"):                                             
+      56          summarize_loan_amounts(COLUMNS, rows, (1,))
+      57  
+      58  
+  ⎿  Updated tests/test_pipeline.py (+4 -4)
+      202      (baseline.AVERAGE_LOAN_AMOUNT_SQL, (1,), "No plain-languag
+           e summary"),
+      203      # denial result with columns named differently from the su
+           mmary's contract (records, not record_count)
+      204      (COMBINED_DENIAL_SQL, (3,), "No plain-language summary"),
+      205 -    # more than one row per loan type                         
+      206 -    ("SELECT l.label AS loan_type, a.county_code, avg(a.loan_a
+          -mount) AS mean_loan_amount, "                                 
+      205 +    # more than one row per loan type (grouped by a county the
+          + result does not show)                                        
+      206 +    ("SELECT l.label AS loan_type, avg(a.loan_amount) AS mean_
+          +loan_amount, "                                                
+      207       "median(a.loan_amount) AS median_loan_amount, count(*) AS
+            record_count FROM applications a "
+      208 -     "JOIN loan_type_labels l ON l.code = a.loan_type WHERE a.
+          -action_taken = 1 GROUP BY 1, 2",                              
+      209 -     (1,), "No summary: The result has more than one row for a
+          - loan type."),                                                
+      208 +     "JOIN loan_type_labels l ON l.code = a.loan_type WHERE a.
+          +action_taken = 1 GROUP BY 1, a.county_code",                  
+      209 +     (1,), "No summary: The result has more than one row for t
+          +he same group."),                                             
+      210  ])
+      211  def test_no_answer_text_keeps_the_rows(guard, context, sql, co
+           des, note):
+      212      result, record = ask(guard, context, sql_reply(sql, codes=
+           codes))
+  ⎿  (timeout 10m)
+
+⏺ I'll add unit tests for each summary shape and fallback in
+  test_answer_text.py, plus pipeline tests in test_pipeline.py that run the
+  actual SQL from the live evaluation and verify output against
+  expected_results.json.
+
+⏺ Bash(.venv/bin/python - <<'EOF'
+      from pathlib import Path…)
+  ⎿  Updated tests/test_answer_text.py (+134 -2)
+      1  """Tests for backend/answer_text.py (no database needed)."""
+      2  import pytest
+      3  
+      4 -from answer_text import summarize_denial_reasons, summarize_loan
+        -_amounts                                                        
+      4 +from answer_text import summarize_counts, summarize_denial_reaso
+        +ns, summarize_loan_amounts                                      
+      5  
+      6  COLUMNS = ["loan_type", "loan_type_code", "mean_loan_amount", "m
+         edian_loan_amount", "record_count"]
+      7  ROWS = [
+     ...
+       67      assert text.endswith("this summary is incomplete.")
+       68  
+       69  
+       70 +                                                              
+       71 +# --- Loan amounts for other populations ---------------------
+          +---------------------------------                             
+       72 +                                                              
+       73 +ALL_RECORDS_ROWS = [("Conventional", 1, 601431.6196903533, 375
+          +000.0, 181368),                                               
+       74 +                    ("USDA RHS/FSA", 4, 233275.8620689655, 245
+          +000.0, 29)]                                                   
+       75 +                                                              
+       76 +                                                              
+       77 +def test_all_records_population():                            
+       78 +    lines = summarize_loan_amounts(COLUMNS, ALL_RECORDS_ROWS, 
+          +None).splitlines()                                            
+       79 +    assert lines == [                                         
+       80 +        "Record scope: all records (every action_taken code). 
+          +Other query filters are shown in the SQL.",                   
+       81 +        "Conventional: mean loan amount $601,432, median $375,
+          +000, across 181,368 records.",                                
+       82 +        "USDA RHS/FSA: mean loan amount $233,275, median $245,
+          +000, across 29 records.",                                     
+       83 +        "Amounts use published $10,000-bin midpoints, so these
+          + statistics approximate the underlying loan amounts.",        
+       84 +        "Depending on action_taken, an amount is the loan amou
+          +nt or the amount applied for.",                               
+       85 +    ]                                                         
+       86 +                                                              
+       87 +                                                              
+       88 +def test_population_without_a_plain_name_lists_its_codes():   
+       89 +    lines = summarize_loan_amounts(COLUMNS, ROWS, (7, 3)).spli
+          +tlines()                                                      
+       90 +    assert lines[0] == ("Record scope: records with action_tak
+          +en 3, 7 (application denied; preapproval request "            
+       91 +                        "denied). Other query filters are show
+          +n in the SQL.")                                               
+       92 +    assert lines[-1] == "Depending on action_taken, an amount 
+          +is the loan amount or the amount applied for."                
+       93 +                                                              
+       94 +                                                              
+       95 +def test_purchased_loans_have_no_applied_for_caveat():        
+       96 +    text = summarize_loan_amounts(COLUMNS, ROWS, (6,))        
+       97 +    assert text.startswith("Record scope: purchased loans (act
+          +ion_taken = 6).")                                             
+       98 +    assert "applied for" not in text                          
+     … 114 more lines (ctrl+o to expand)
+
+⏺ Of the five failures, one is a test expectation error (rounding), one is an
+  unreachable check masked by the duplicate check, and one is a real bug: *_code
+  columns with no integer values get misclassified as integer helper columns,
+  hiding NULL labels and group columns. I'll fix this by requiring at least one
+  integer value before treating a column as an integer helper.
+
+⏺ Bash(.venv/bin/python - <<'EOF'
+      from pathlib import Path…)
+  ⎿  Updated backend/answer_text.py (+6 -5)
+      72      name = column.lower()
+      73      if not (name == "code" or name.endswith("_code") or name.st
+          artswith("sort")):
+      74          return False
+      75 -    return all(row[index] is None or (isinstance(row[index], in
+         -t) and not isinstance(row[index], bool))                       
+      76 -               for row in rows)                                
+      75 +    values = [row[index] for row in rows if row[index] is not N
+         +one]                                                           
+      76 +    # At least one integer: an empty or all-NULL column could b
+         +e a missing label, not a helper.                               
+      77 +    return bool(values) and all(isinstance(value, int) and not 
+         +isinstance(value, bool) for value in values)                   
+      78  
+      79  
+      80  def _groups(columns, rows, metric_columns):
+     ...
+       93          group_indexes.append(index)
+       94  
+       95      keys = [", ".join(row[index] for index in group_indexes) f
+           or row in rows]
+       96 +    if not group_indexes and len(rows) > 1:                   
+       97 +        raise ValueError("The result has more than one row and
+          + no labels to tell them apart.")                              
+       98      if len(set(keys)) != len(keys):
+       99          raise ValueError("The result has more than one row for
+            the same group.")
+      100      return [columns[index] for index in group_indexes], keys
+     ...
+      106          raise ValueError("The result is missing columns needed
+            for this summary.")
+      107      scope, singular, plural = _population(population_codes)
+      108      group_columns, keys = _groups(columns, rows, LOAN_AMOUNT_C
+           OLUMNS)
+      106 -    if not group_columns and len(rows) > 1:                   
+      107 -        raise ValueError("The result has more than one row and
+          - no labels to tell them apart.")                              
+      109      if not rows:
+      110          return f"No matching {plural} were found."
+      111  
+     ...
+      151  
+      152      if not group_columns:
+      153          # A count without GROUP BY always returns exactly one 
+           row, even when it is 0.
+      153 -        if len(rows) != 1:                                    
+      154 +        if not rows:                                          
+      155              raise ValueError("A single count needs exactly one
+            row.")
+      156          return "\n".join([_scope_line(scope), f"Matching {plur
+           al}: {counts[0]:,}."])
+      157  
+  ⎿  Updated tests/test_answer_text.py (+2 -2)
+      79      assert lines == [
+      80          "Record scope: all records (every action_taken code). O
+          ther query filters are shown in the SQL.",
+      81          "Conventional: mean loan amount $601,432, median $375,0
+          00, across 181,368 records.",
+      82 -        "USDA RHS/FSA: mean loan amount $233,275, median $245,0
+         -00, across 29 records.",                                       
+      82 +        "USDA RHS/FSA: mean loan amount $233,276, median $245,0
+         +00, across 29 records.",                                       
+      83          "Amounts use published $10,000-bin midpoints, so these 
+          statistics approximate the underlying loan amounts.",
+      84          "Depending on action_taken, an amount is the loan amoun
+          t or the amount applied for.",
+      85      ]
+     ...
+      184      (["loan_type", "record_count"], [(1, 88315)], "loan_type m
+           ust hold text labels"),
+      185      (["county_code", "record_count"], [(None, 5)], "county_cod
+           e must hold text labels"),
+      186      (["county_code", "record_count"], [("06037", 5), ("06037",
+            6)], "more than one row for the same group"),
+      187 -    (["record_count"], [(5,), (6,)], "exactly one row"),      
+      187 +    (["record_count"], [(5,), (6,)], "no labels"),            
+      188      (["record_count"], [], "exactly one row"),
+      189      (["record_count"], [(5.0,)], "whole-number record_count"),
+      190      (["record_count"], [(-1,)], "whole-number record_count"),
+
+⏺ Now the pipeline tests that use the live run's SQL. I'll pull those exact
+  queries from the saved records:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Update(tests/test_pipeline.py)
+  ⎿  Added 85 lines
+      215      assert record["answer_note"] == result.answer_note
+      216  
+      217  
+      218 +# SQL from the live evaluation run (eval/results/20261019T0835
+          +08Z-live-6e75bc), checked against the                         
+      219 +# expectations computed from the CSV (eval/expected_results.js
+          +on).                                                          
+      220 +EXPECTED = json.loads((ROOT / "eval" / "expected_results.json"
+          +).read_text(encoding="utf-8"))                                
+      221 +                                                              
+      222 +                                                              
+      223 +def test_single_count_answer_text(guard, context):            
+      224 +    result, record = ask(guard, context, sql_reply("SELECT COU
+          +NT(*) AS record_count FROM applications",                     
+      225 +                                                   scope="all"
+          +, codes=()))                                                  
+      226 +    assert result.answer_note is None                         
+      227 +    assert result.answer_text.splitlines() == [               
+      228 +        "Record scope: all records (every action_taken code). 
+          +Other query filters are shown in the SQL.",                   
+      229 +        f"Matching records: {EXPECTED['q01']['record_count']:,
+          +}.",                                                          
+      230 +    ]                                                         
+      231 +    assert record["answer_text"] == result.answer_text        
+      232 +                                                              
+      233 +                                                              
+      234 +def test_explicit_zero_count_answer_text(guard, context):     
+      235 +    sql = ("SELECT COUNT(*) AS record_count FROM applications 
+          +"                                                             
+      236 +           "WHERE action_taken = 1 AND loan_type = 4 AND loan_
+          +amount > 1000000000")                                         
+      237 +    result, _ = ask(guard, context, sql_reply(sql))           
+      238 +    assert result.answer_text.splitlines()[1] == "Matching ori
+          +ginated loans: 0."                                            
+      239 +    assert EXPECTED["q13"]["record_count"] == 0               
+      240 +                                                              
+      241 +                                                              
+      242 +def test_grouped_count_answer_text(guard, context):           
+      243 +    sql = ("SELECT county_code, COUNT(*) AS record_count FROM 
+          +applications WHERE action_taken = 1 "                         
+      244 +           "GROUP BY county_code ORDER BY county_code")       
+      245 +    result, _ = ask(guard, context, sql_reply(sql))           
+      246 +    groups = EXPECTED["q05"]["groups"]                        
+      247 +    assert result.answer_text.splitlines()[1:] == [           
+      248 +        "By county_code:",                                    
+      249 +        f"06037: {groups['06037']['record_count']:,} originate
+          +d loans.",                                                    
+      250 +        f"06083: {groups['06083']['record_count']:,} originate
+          +d loans.",                                                    
+      251 +    ]                                                         
+      252 +                                                              
+      253 +                                                              
+      254 +def test_all_records_loan_amount_answer_text(guard, context): 
+      255 +    sql = ("SELECT l.label AS loan_type, AVG(a.loan_amount) AS
+          + mean_loan_amount, MEDIAN(a.loan_amount) AS "                 
+      256 +           "median_loan_amount, COUNT(*) AS record_count FROM 
+          +applications a JOIN loan_type_labels l ON "                   
+      257 +           "l.code = a.loan_type GROUP BY l.label, l.code ORDE
+          +R BY l.code")                                                 
+      258 +    result, _ = ask(guard, context, sql_reply(sql, scope="all"
+          +, codes=()))                                                  
+      259 +    lines = result.answer_text.splitlines()                   
+      260 +    assert lines[0] == "Record scope: all records (every actio
+          +n_taken code). Other query filters are shown in the SQL."     
+      261 +    for group in EXPECTED["q09"]["groups"].values():          
+      262 +        assert (f"{group['label']}: mean loan amount ${group['
+          +mean']:,.0f}, median ${group['median']:,.0f}, "               
+      263 +                f"across {group['record_count']:,} records.") 
+          +in lines                                                      
+      264 +    assert lines[-1] == "Depending on action_taken, an amount 
+          +is the loan amount or the amount applied for."                
+      265 +                                                              
+      266 +                                                              
+      267 +def test_filtered_single_group_loan_amount_answer_text(guard, 
+          +context):                                                     
+      268 +    sql = ("SELECT ltl.label AS loan_type, AVG(a.loan_amount) 
+          +AS mean_loan_amount, MEDIAN(a.loan_amount) AS "               
+      269 +           "median_loan_amount, COUNT(*) AS record_count FROM 
+          +applications a JOIN loan_type_labels ltl ON "                 
+      270 +           "ltl.code = a.loan_type WHERE a.action_taken = 1 AN
+          +D a.loan_type = 2 AND a.county_code = '06083' "               
+      271 +           "GROUP BY ltl.label")                              
+      272 +    result, _ = ask(guard, context, sql_reply(sql))           
+      273 +    q08 = EXPECTED["q08"]                                     
+      274 +    assert result.answer_text.splitlines()[1] == (            
+      275 +        f"FHA: mean loan amount ${q08['mean']:,.0f}, median ${
+          +q08['median']:,.0f}, "                                        
+      276 +        f"across {q08['record_count']:,} originated loans.")  
+      277 +                                                              
+      278 +                                                              
+      279 +@pytest.mark.parametrize("sql, scope, codes, note", [         
+      280 +    # the count column is not named record_count, so what it c
+          +ounts is not certain                                          
+      281 +    ("SELECT COUNT(*) AS application_count FROM applications W
+          +HERE action_taken IN (1, 2, 3, 4, 5)",                        
+      282 +     "codes", (1, 2, 3, 4, 5), "No plain-language summary"),  
+      283 +    # a second number next to the count                       
+      284 +    ("SELECT county_code, COUNT(*) AS record_count, SUM(loan_a
+          +mount) AS total_amount FROM applications "                    
+      285 +     "GROUP BY county_code", "all", (), "No summary: total_amo
+          +unt must hold text labels"),                                  
+      286 +    # counts over denial_reasons: joins can repeat records    
+      287 +    ("SELECT l.label, COUNT(DISTINCT d.row_id) AS record_count
+          + FROM denial_reasons d JOIN applications a "                  
+      288 +     "ON a.row_id = d.row_id JOIN denial_reason_labels l ON l.
+          +code = d.reason_code WHERE a.action_taken = 3 "               
+      289 +     "GROUP BY l.label", "codes", (3,), "No plain-language sum
+          +mary"),                                                       
+      290 +    # a row_type result outside the denial summary's populatio
+          +n (denials incl. preapprovals)                                
+      291 +    ("SELECT 'total' AS row_type, 'total' AS label, COUNT(*) A
+          +S record_count FROM applications "                            
+      292 +     "WHERE action_taken IN (3, 7)", "codes", (3, 7), "No plai
+          +n-language summary"),                                         
+      293 +    # only label tables: no records to describe               
+      294 +    ("SELECT label, COUNT(*) AS record_count FROM loan_type_la
+          +bels GROUP BY label", "none", (),                             
+      295 +     "No plain-language summary"),                            
+      296 +])                                                            
+      297 +def test_count_and_amount_results_keep_the_table_when_unclear(
+          +guard, context, sql, scope, codes, note):                     
+      298 +    result, _ = ask(guard, context, sql_reply(sql, scope=scope
+          +, codes=codes))                                               
+      299 +    assert result.status == "answered" and result.result.rows 
+      300 +    assert result.answer_text is None and result.answer_note.s
+          +tartswith(note)                                               
+      301 +                                                              
+      302 +                                                              
+      303  def test_no_answer_text_for_other_statuses(guard, context):
+      304      result, record = ask(guard, context, sql_reply("SELECT avg
+           (credit_score) FROM applications"))
+      305      assert result.status == "sql_rejected"
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ All 372 tests pass. I'll now replay the 18 raw Sonnet replies from the live
+  run through the updated pipeline offline to check which questions now produce
+  a summary.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Replaying live replies, 11 of 13 answered questions now get a summary (up from
+  4), with all numbers matching executed values and scores unchanged at 13
+  passed; only q04 (named application_count column) and q12 (denial result with
+  preapprovals) still lack summaries. Next I'll update the README limitations
+  section.
+
+  Read 1 file (ctrl+o to expand)
+
+⏺ Update(README.md)
+  ⎿  Added 11 lines, removed 1 line
+      55  
+      56  ## Current limitations
+      57  
+      58 -- Written summaries support originated loan amounts by loan typ
+         -e and denied-application reasons. Other successful queries retu
+         -rn a results table with a fallback note.                       
+      58 +- Written summaries cover three kinds of result, all written by
+         + code from the executed rows:                                  
+      59 +  - single and grouped record counts                           
+      60 +  - loan amount mean, median and count, overall or by group, fo
+         +r any verified population including all records                
+      61 +  - denial reasons for denied applications (action_taken 3)    
+      62 +- When a result's meaning is uncertain, it is shown as a table 
+         +with a fallback note, without a summary. This happens when:    
+      63 +  - the count column is not named `record_count` (for example `
+         +application_count`)                                            
+      64 +  - the result has an extra number, such as a sum, or a group l
+         +abel that is not text                                          
+      65 +  - groups repeat                                              
+      66 +  - the query reads `denial_reasons`, whose joins can repeat re
+         +cords                                                          
+      67 +  - it is a denial result that includes denied preapprovals (ac
+         +tion_taken 7)                                                  
+      68 +- Summaries name the record population, but not other filters s
+         +uch as county; those are only in the SQL.                      
+      69  - Rates and percentages are not supported.
+      70  - Complex population filters are rejected when the pipeline can
+          not verify them.
+      71  - Evaluation used one run per question on a development set. No
+           separate held-out or adversarial evaluation was performed.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Summaries now cover single counts, grouped counts, and loan amount
+  mean/median/count for any verified population, including all records. Every
+  number in them comes from the executed rows. The full test suite passes (372
+  tests, 39 of them new). There were no live calls, no new dependencies, and no
+  API or UI changes.
+
+  What changed
+  - backend/answer_text.py:
+    - Added summarize_counts: one count, or one count per labelled group, from a
+      record_count column. A zero is reported explicitly ("Matching originated
+      loans: 0.").
+    - summarize_loan_amounts now works for any population, and with or without
+      group columns. When the population isn't only originations or purchases,
+      it adds that an amount can be the amount applied for.
+    - Every summary opens by naming the population: "originated loans",
+      "applications (action_taken 1-5)", "all records", or the codes with their
+      labels.
+    - The column, count and grouping checks are shared helpers used by all three
+      summaries. The denial summary is unchanged except that it uses the shared
+      count check.
+  - backend/pipeline.py: summaries are tried in order: denial reasons, then loan
+    amounts, then counts. Count and loan-amount summaries are skipped when the
+    query reads denial_reasons, whose joins can repeat records.
+
+  When the table is kept without a summary:
+  - the count column isn't named record_count
+  - there's an extra number next to the metrics; SUM(...) comes back as an
+    integer, so it could be mistaken for a count
+  - a group label isn't text (integer *_code and sort* helper columns are
+    ignored)
+  - groups repeat, or several rows have no labels
+  - the result has a row_type column outside the denial summary
+  - the query reads only label tables
+
+  Tests
+  - Changed intentionally: three existing tests asserted the old limits. One
+    checked that other populations are rejected; it now checks that unverified
+    ones are. Two expected the old "more than one row for a loan type" error. A
+    result grouped by loan type and county now gets a summary, so the pipeline
+    case now groups by a county the result doesn't show.
+  - Pipeline tests: the new ones use the exact SQL from the live run and check
+    the summary text against expected_results.json.
+  - Bug found while writing them: a *_code column holding only NULLs was being
+    treated as an integer helper column, which hid a missing label. A helper
+    column now has to contain at least one integer.
+
+  Replay: I ran the 18 raw replies from the live run through the new code
+  offline. 11 of the 13 answered questions now get a summary, up from 4, and the
+  scores are unchanged.
+  - q04 still shows only the table, because Sonnet named its column
+    application_count. Adding a "name count columns record_count" rule to the
+    domain rules would fix that. But it would change the prompt version of the
+    frozen evaluation, so I left it.
+  - q12 still shows only the table: denials that include preapprovals aren't
+    covered.
+
+  Not fixed: the existing denial summary prints "1 records" (q11, mortgage
+  insurance denied). I left it because it's outside this change; it's a one-line
+  fix if you want it.
+
+  README.md "Current limitations" now lists what is summarized and when the
+  table is kept. Nothing is committed.
+
+❯ in summarize_counts, single-count branch returns before adding the truncation
+  warning. make sure any truncated result gets the warning, and add a focused
+  test. also fix “1 records” in the denial summary
+
+  Read 1 file, ran 1 shell command (ctrl+o to expand)
+
+⏺ The "No matching … were found." early returns in both functions skip the
+  warning in the same way, so I'll route every path through a single place that
+  adds it:
+
+⏺ Update(backend/answer_text.py)
+  ⎿  Added 1 line, removed 1 line
+      107      scope, singular, plural = _population(population_codes)
+      108      group_columns, keys = _groups(columns, rows, LOAN_AMOUNT_C
+           OLUMNS)
+      109      if not rows:
+      110 -        return f"No matching {plural} were found."            
+      110 +        return _with_truncation([f"No matching {plural} were f
+          +ound."], truncated)                                           
+      111  
+      112      sentences = [_scope_line(scope)]
+      113      for key, row in zip(keys, rows):
+
+⏺ Update(backend/answer_text.py)
+  ⎿  Added 1 line, removed 4 lines
+      135      if population_codes is None or tuple(sorted(set(population
+           _codes))) not in LOAN_AMOUNT_POPULATIONS:
+      136          sentences.append("Depending on action_taken, an amount
+            is the loan amount or the amount applied for.")
+      137  
+      138 -    if truncated:                                             
+      139 -        sentences.append(INCOMPLETE)                          
+      138 +    return _with_truncation(sentences, truncated)             
+      139  
+      141 -    return "\n".join(sentences)                               
+      140  
+      143 -                                                              
+      141  def summarize_counts(columns, rows, population_codes, truncate
+           d=False):
+      142      """One count, or one count per labelled group, from a reco
+           rd_count column."""
+      143      if COUNT_COLUMN not in columns:
+
+⏺ Update(backend/answer_text.py)
+  ⎿  Added 7 lines, removed 9 lines
+      150          # A count without GROUP BY always returns exactly one 
+           row, even when it is 0.
+      151          if not rows:
+      152              raise ValueError("A single count needs exactly one
+            row.")
+      153 -        return "\n".join([_scope_line(scope), f"Matching {plur
+          -al}: {counts[0]:,}."])                                        
+      153 +        lines = [_scope_line(scope), f"Matching {plural}: {cou
+          +nts[0]:,}."]                                                  
+      154 +    elif not rows:                                            
+      155 +        lines = [f"No matching {plural} were found."]         
+      156 +    else:                                                     
+      157 +        lines = [_scope_line(scope), f"By {' and '.join(group_
+          +columns)}:"]                                                  
+      158 +        lines += [f"{key}: {count:,} {singular if count == 1 e
+          +lse plural}." for key, count in zip(keys, counts)]            
+      159 +    return _with_truncation(lines, truncated)                 
+      160  
+      155 -    if not rows:                                              
+      156 -        return f"No matching {plural} were found."            
+      157 -    lines = [_scope_line(scope), f"By {' and '.join(group_colu
+          -mns)}:"]                                                      
+      158 -    lines += [f"{key}: {count:,} {singular if count == 1 else 
+          -plural}." for key, count in zip(keys, counts)]                
+      159 -    if truncated:                                             
+      160 -        lines.append(INCOMPLETE)                              
+      161 -    return "\n".join(lines)                                   
+      161  
+      163 -                                                              
+      162  DENIAL_COLUMNS = frozenset({
+      163      "row_type",
+      164      "label",
+
+⏺ Update(backend/answer_text.py)  ⎿  Added 5 lines
+      53      return f"records with action_taken {condition} ({labels})",
+           "record", "records"
+      54  
+      55  
+      56 +def _with_truncation(lines, truncated):                        
+      57 +    """Join the summary lines; every summary of a truncated res
+         +ult ends with the warning."""                                  
+      58 +    return "\n".join(lines + [INCOMPLETE] if truncated else lin
+         +es)                                                            
+      59 +                                                               
+      60 +                                                               
+      61  def _scope_line(scope):
+      62      return f"Record scope: {scope}. Other query filters are sho
+          wn in the SQL."
+      63  
+
+⏺ The editor warnings appeared while the helper wasn't defined yet; it's defined
+  now. Next, the "1 records" fix in the denial summary:
+
+⏺ Update(backend/answer_text.py)
+  ⎿  Added 1 line, removed 1 line
+      231      ]
+      232  
+      233      for label, count in reasons:
+      234 -        lines.append(f"{label}: {count:,} records.")          
+      234 +        lines.append(f"{label}: {count:,} {'record' if count =
+          += 1 else 'records'}.")                                        
+      235  
+      236      lines.append(
+      237          f"Without reported reasons: {statuses['exempt']:,} exe
+           mpt, "
+
+⏺ Update(tests/test_answer_text.py)
+  ⎿  Added 13 lines, removed 3 lines
+      171      assert summarize_counts(["county_code", "record_count"], [
+           ], (6,)) == "No matching purchased loans were found."
+      172  
+      173  
+      174 -def test_truncated_grouped_counts_are_flagged():              
+      175 -    text = summarize_counts(["county_code", "record_count"], [
+          -("06037", 1)], None, truncated=True)                          
+      176 -    assert text.endswith("this summary is incomplete.")       
+      174 +@pytest.mark.parametrize("summarize, columns, rows", [        
+      175 +    (summarize_counts, ["record_count"], [(208881,)]),        
+          +              # single count                                  
+      176 +    (summarize_counts, ["county_code", "record_count"], [("060
+          +37", 1)]),    # grouped counts                                
+      177 +    (summarize_counts, ["county_code", "record_count"], []),  
+          +              # grouped, no rows                              
+      178 +    (summarize_loan_amounts, COLUMNS, ROWS),                  
+          +              # loan amounts by group                         
+      179 +    (summarize_loan_amounts, ["mean_loan_amount", "median_loan
+          +_amount", "record_count"],                                    
+      180 +     [(538500.0, 555000.0, 380)]),                            
+          +              # overall loan amounts                          
+      181 +    (summarize_loan_amounts, COLUMNS, []),                    
+          +              # loan amounts, no rows                         
+      182 +])                                                            
+      183 +def test_every_truncated_result_gets_the_warning(summarize, co
+          +lumns, rows):                                                 
+      184 +    complete = summarize(columns, rows, (1,))                 
+      185 +    truncated = summarize(columns, rows, (1,), truncated=True)
+      186 +    assert truncated == complete + "\nOnly part of the query r
+          +esult is shown; this summary is incomplete."                  
+      187  
+      188  
+      189  @pytest.mark.parametrize("columns, rows, message", [
+
+⏺ Update(tests/test_answer_text.py)
+  ⎿  Added 6 lines
+      247      assert lines[2:4] == ["B: 5 records.", "A: 5 records."]
+      248  
+      249  
+      250 +def test_denial_reason_cited_once_uses_the_singular():        
+      251 +    rows = [("reason", 1, 1, "Debt-to-income ratio", 2), ("rea
+          +son", 1, 8, "Mortgage insurance denied", 1)]                  
+      252 +    lines = summarize_denial_reasons(DENIAL_COLUMNS, rows + DE
+          +NIAL_ROWS[3:], (3,)).splitlines()                             
+      253 +    assert lines[2:4] == ["Debt-to-income ratio: 2 records.", 
+          +"Mortgage insurance denied: 1 record."]                       
+      254 +                                                              
+      255 +                                                              
+      256  def test_denial_summary_with_no_reasons():
+      257      rows = [("no_reason_status", 2, None, s, 0) for s in ("exe
+           mpt", "not_applicable", "blank")]
+      258      rows.append(("total", 3, None, "total", 0))
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ A truncated result now always ends with the incomplete-summary warning, and
+  the denial summary says "1 record." The full suite passes (378 tests).
+
+  Truncation: the single-count branch wasn't the only path that skipped the
+  warning. The "No matching … were found." early returns in both
+  summarize_counts and summarize_loan_amounts skipped it too. Every return in
+  both functions now goes through one helper, _with_truncation in
+  backend/answer_text.py, which adds the warning whenever the result is
+  truncated.
+
+  Focused test: test_every_truncated_result_gets_the_warning in
+  tests/test_answer_text.py checks six result shapes:
+  - a single count
+  - grouped counts, with rows and with none
+  - loan amounts by group, overall, and with no rows
+
+  For each, the truncated summary must be the complete summary plus the warning
+  as its last line. Before this fix, the single-count case and both no-rows
+  cases would have failed.
+
+  "1 records": the denial summary now says "1 record" for a reason cited once. A
+  new test covers both "1 record" and "2 records".
+
+  Nothing is committed.

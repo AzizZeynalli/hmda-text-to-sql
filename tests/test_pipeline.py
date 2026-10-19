@@ -202,17 +202,102 @@ def test_cli_prints_the_answer_text(guard, context, capsys):
     (baseline.AVERAGE_LOAN_AMOUNT_SQL, (1,), "No plain-language summary"),
     # denial result with columns named differently from the summary's contract (records, not record_count)
     (COMBINED_DENIAL_SQL, (3,), "No plain-language summary"),
-    # more than one row per loan type
-    ("SELECT l.label AS loan_type, a.county_code, avg(a.loan_amount) AS mean_loan_amount, "
+    # more than one row per loan type (grouped by a county the result does not show)
+    ("SELECT l.label AS loan_type, avg(a.loan_amount) AS mean_loan_amount, "
      "median(a.loan_amount) AS median_loan_amount, count(*) AS record_count FROM applications a "
-     "JOIN loan_type_labels l ON l.code = a.loan_type WHERE a.action_taken = 1 GROUP BY 1, 2",
-     (1,), "No summary: The result has more than one row for a loan type."),
+     "JOIN loan_type_labels l ON l.code = a.loan_type WHERE a.action_taken = 1 GROUP BY 1, a.county_code",
+     (1,), "No summary: The result has more than one row for the same group."),
 ])
 def test_no_answer_text_keeps_the_rows(guard, context, sql, codes, note):
     result, record = ask(guard, context, sql_reply(sql, codes=codes))
     assert result.status == "answered" and result.result.rows
     assert result.answer_text is None and result.answer_note.startswith(note)
     assert record["answer_note"] == result.answer_note
+
+
+# SQL from the live evaluation run (eval/results/20261019T083508Z-live-6e75bc), checked against the
+# expectations computed from the CSV (eval/expected_results.json).
+EXPECTED = json.loads((ROOT / "eval" / "expected_results.json").read_text(encoding="utf-8"))
+
+
+def test_single_count_answer_text(guard, context):
+    result, record = ask(guard, context, sql_reply("SELECT COUNT(*) AS record_count FROM applications",
+                                                   scope="all", codes=()))
+    assert result.answer_note is None
+    assert result.answer_text.splitlines() == [
+        "Record scope: all records (every action_taken code). Other query filters are shown in the SQL.",
+        f"Matching records: {EXPECTED['q01']['record_count']:,}.",
+    ]
+    assert record["answer_text"] == result.answer_text
+
+
+def test_explicit_zero_count_answer_text(guard, context):
+    sql = ("SELECT COUNT(*) AS record_count FROM applications "
+           "WHERE action_taken = 1 AND loan_type = 4 AND loan_amount > 1000000000")
+    result, _ = ask(guard, context, sql_reply(sql))
+    assert result.answer_text.splitlines()[1] == "Matching originated loans: 0."
+    assert EXPECTED["q13"]["record_count"] == 0
+
+
+def test_grouped_count_answer_text(guard, context):
+    sql = ("SELECT county_code, COUNT(*) AS record_count FROM applications WHERE action_taken = 1 "
+           "GROUP BY county_code ORDER BY county_code")
+    result, _ = ask(guard, context, sql_reply(sql))
+    groups = EXPECTED["q05"]["groups"]
+    assert result.answer_text.splitlines()[1:] == [
+        "By county_code:",
+        f"06037: {groups['06037']['record_count']:,} originated loans.",
+        f"06083: {groups['06083']['record_count']:,} originated loans.",
+    ]
+
+
+def test_all_records_loan_amount_answer_text(guard, context):
+    sql = ("SELECT l.label AS loan_type, AVG(a.loan_amount) AS mean_loan_amount, MEDIAN(a.loan_amount) AS "
+           "median_loan_amount, COUNT(*) AS record_count FROM applications a JOIN loan_type_labels l ON "
+           "l.code = a.loan_type GROUP BY l.label, l.code ORDER BY l.code")
+    result, _ = ask(guard, context, sql_reply(sql, scope="all", codes=()))
+    lines = result.answer_text.splitlines()
+    assert lines[0] == "Record scope: all records (every action_taken code). Other query filters are shown in the SQL."
+    for group in EXPECTED["q09"]["groups"].values():
+        assert (f"{group['label']}: mean loan amount ${group['mean']:,.0f}, median ${group['median']:,.0f}, "
+                f"across {group['record_count']:,} records.") in lines
+    assert lines[-1] == "Depending on action_taken, an amount is the loan amount or the amount applied for."
+
+
+def test_filtered_single_group_loan_amount_answer_text(guard, context):
+    sql = ("SELECT ltl.label AS loan_type, AVG(a.loan_amount) AS mean_loan_amount, MEDIAN(a.loan_amount) AS "
+           "median_loan_amount, COUNT(*) AS record_count FROM applications a JOIN loan_type_labels ltl ON "
+           "ltl.code = a.loan_type WHERE a.action_taken = 1 AND a.loan_type = 2 AND a.county_code = '06083' "
+           "GROUP BY ltl.label")
+    result, _ = ask(guard, context, sql_reply(sql))
+    q08 = EXPECTED["q08"]
+    assert result.answer_text.splitlines()[1] == (
+        f"FHA: mean loan amount ${q08['mean']:,.0f}, median ${q08['median']:,.0f}, "
+        f"across {q08['record_count']:,} originated loans.")
+
+
+@pytest.mark.parametrize("sql, scope, codes, note", [
+    # the count column is not named record_count, so what it counts is not certain
+    ("SELECT COUNT(*) AS application_count FROM applications WHERE action_taken IN (1, 2, 3, 4, 5)",
+     "codes", (1, 2, 3, 4, 5), "No plain-language summary"),
+    # a second number next to the count
+    ("SELECT county_code, COUNT(*) AS record_count, SUM(loan_amount) AS total_amount FROM applications "
+     "GROUP BY county_code", "all", (), "No summary: total_amount must hold text labels"),
+    # counts over denial_reasons: joins can repeat records
+    ("SELECT l.label, COUNT(DISTINCT d.row_id) AS record_count FROM denial_reasons d JOIN applications a "
+     "ON a.row_id = d.row_id JOIN denial_reason_labels l ON l.code = d.reason_code WHERE a.action_taken = 3 "
+     "GROUP BY l.label", "codes", (3,), "No plain-language summary"),
+    # a row_type result outside the denial summary's population (denials incl. preapprovals)
+    ("SELECT 'total' AS row_type, 'total' AS label, COUNT(*) AS record_count FROM applications "
+     "WHERE action_taken IN (3, 7)", "codes", (3, 7), "No plain-language summary"),
+    # only label tables: no records to describe
+    ("SELECT label, COUNT(*) AS record_count FROM loan_type_labels GROUP BY label", "none", (),
+     "No plain-language summary"),
+])
+def test_count_and_amount_results_keep_the_table_when_unclear(guard, context, sql, scope, codes, note):
+    result, _ = ask(guard, context, sql_reply(sql, scope=scope, codes=codes))
+    assert result.status == "answered" and result.result.rows
+    assert result.answer_text is None and result.answer_note.startswith(note)
 
 
 def test_no_answer_text_for_other_statuses(guard, context):

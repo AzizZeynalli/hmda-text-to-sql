@@ -55,7 +55,19 @@ After the earlier denial smoke test failed, I added two SQL rules to the prompt:
 
 ## Current limitations
 
-- Written summaries support originated loan amounts by loan type and denied-application reasons. Other successful queries return a results table with a fallback note.
+- Written summaries cover three kinds of result, all written by code from the executed rows:
+  - single and grouped record counts
+  - loan amount mean, median and count, overall or by group, for any verified population including all records
+  - denial reasons for denied applications (action_taken 3)
+- When a result's meaning is uncertain, it is shown as a table with a fallback note, without a summary. This happens when:
+  - the count column is not named `record_count` (for example `application_count`)
+  - the result has an extra number, such as a sum, or a group label that is not text
+  - groups repeat
+  - generic count and loan-amount summaries are skipped when the query
+  reads `denial_reasons`; the dedicated denied-application summary
+  remains supported
+  - it is a denial result that includes denied preapprovals (action_taken 7)
+- Summaries name the record population, but not other filters such as county; those are only in the SQL.
 - Rates and percentages are not supported.
 - Complex population filters are rejected when the pipeline cannot verify them.
 - Evaluation used one run per question on a development set. No separate held-out or adversarial evaluation was performed.

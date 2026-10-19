@@ -30,7 +30,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from answer_text import (COUNT_COLUMN, DENIAL_COLUMNS, LOAN_AMOUNT_COLUMNS, summarize_counts,
+from answer_text import (COUNT_COLUMNS, DENIAL_COLUMNS, LOAN_AMOUNT_COLUMNS, summarize_counts,
                          summarize_denial_reasons, summarize_loan_amounts)
 from model_client import ModelError
 from population import Population, PopulationError, check_declared, derive_population
@@ -176,7 +176,7 @@ SUMMARIES = [
      and LOAN_AMOUNT_COLUMNS <= columns, summarize_loan_amounts),
     # A row_type column marks a result made of different kinds of rows (as for denial reasons).
     (lambda population, columns, tables: "denial_reasons" not in tables
-     and COUNT_COLUMN in columns and "row_type" not in columns, summarize_counts),
+     and any(name in columns for name in COUNT_COLUMNS) and "row_type" not in columns, summarize_counts),
 ]
 
 

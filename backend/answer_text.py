@@ -8,6 +8,8 @@ population_codes is the tuple of verified action_taken codes, or None for all re
 """
 
 COUNT_COLUMN = "record_count"
+# Names a count summary accepts for its count column; a result with more than one is ambiguous.
+COUNT_COLUMNS = (COUNT_COLUMN, "application_count")
 LOAN_AMOUNT_COLUMNS = frozenset({
     "mean_loan_amount",
     "median_loan_amount",
@@ -62,9 +64,9 @@ def _scope_line(scope):
     return f"Record scope: {scope}. Other query filters are shown in the SQL."
 
 
-def _whole_count(value):
+def _whole_count(value, column=COUNT_COLUMN):
     if not isinstance(value, int) or isinstance(value, bool) or value < 0:
-        raise ValueError(f"Every row needs a whole-number {COUNT_COLUMN} of 0 or more.")
+        raise ValueError(f"Every row needs a whole-number {column} of 0 or more.")
     return value
 
 
@@ -144,12 +146,20 @@ def summarize_loan_amounts(columns, rows, population_codes, truncated=False):
 
 
 def summarize_counts(columns, rows, population_codes, truncated=False):
-    """One count, or one count per labelled group, from a record_count column."""
-    if COUNT_COLUMN not in columns:
+    """One count, or one count per labelled group, from a record_count or application_count column.
+
+    The wording comes from the verified population, not from the column name.
+    """
+    present = [name for name in COUNT_COLUMNS if name in columns]
+    if not present:
         raise ValueError("The result is missing columns needed for this summary.")
+    if len(present) > 1:
+        raise ValueError(f"The result has more than one count column ({', '.join(present)}), "
+                         "so which count to report is unclear.")
+    count_column = present[0]
     scope, singular, plural = _population(population_codes)
-    group_columns, keys = _groups(columns, rows, {COUNT_COLUMN})
-    counts = [_whole_count(dict(zip(columns, row))[COUNT_COLUMN]) for row in rows]
+    group_columns, keys = _groups(columns, rows, {count_column})
+    counts = [_whole_count(dict(zip(columns, row))[count_column], count_column) for row in rows]
 
     if not group_columns:
         # A count without GROUP BY always returns exactly one row, even when it is 0.

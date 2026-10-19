@@ -53,6 +53,12 @@ The questions were developed alongside the system, so this is a development eval
 
 After the earlier denial smoke test failed, I added two SQL rules to the prompt: use separate aggregates to return reporting statuses even when their counts are zero, and use output columns for ordering UNION results. These changes happened before the frozen evaluation. The original failure remains documented in [the smoke-test history](docs/llm-smoke-tests.md).
 
+After the frozen evaluation, I extended the Python summaries and replayed
+the saved Sonnet responses offline. Numerical scoring remained unchanged:
+13 passes and 5 manual-review cases. Written summaries were produced for
+12 of the 13 numerical questions, up from 4. No new model calls were made,
+and the original evaluation files were preserved.
+
 ## Current limitations
 
 - Written summaries cover three kinds of result, all written by code from the executed rows:
@@ -60,7 +66,7 @@ After the earlier denial smoke test failed, I added two SQL rules to the prompt:
   - loan amount mean, median and count, overall or by group, for any verified population including all records
   - denial reasons for denied applications (action_taken 3)
 - When a result's meaning is uncertain, it is shown as a table with a fallback note, without a summary. This happens when:
-  - the count column is not named `record_count` (for example `application_count`)
+  - the count column is named something other than `record_count` or `application_count`, or the result has both
   - the result has an extra number, such as a sum, or a group label that is not text
   - groups repeat
   - generic count and loan-amount summaries are skipped when the query

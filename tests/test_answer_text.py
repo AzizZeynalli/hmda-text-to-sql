@@ -144,6 +144,42 @@ def test_single_count_names_the_population():
         "Matching applications: 189,813."
 
 
+def test_application_count_is_accepted_for_counts():
+    single = summarize_counts(["application_count"], [(189813,)], (1, 2, 3, 4, 5))
+    assert single == summarize_counts(["record_count"], [(189813,)], (1, 2, 3, 4, 5))
+    grouped = summarize_counts(["county_code", "application_count"], [("06037", 181532), ("06083", 8281)],
+                               (1, 2, 3, 4, 5))
+    assert grouped.splitlines()[1:] == ["By county_code:", "06037: 181,532 applications.", "06083: 8,281 applications."]
+
+
+def test_application_count_wording_follows_the_population():
+    # The column name does not decide the wording; the verified population does.
+    assert summarize_counts(["application_count"], [(208881,)], None).splitlines()[1] == "Matching records: 208,881."
+
+
+@pytest.mark.parametrize("columns, row", [
+    (["record_count", "application_count"], (189813, 189813)),
+    (["county_code", "application_count", "record_count"], ("06037", 181532, 181532)),
+])
+def test_both_count_columns_keep_the_table(columns, row):
+    with pytest.raises(ValueError, match="more than one count column"):
+        summarize_counts(columns, [row], (1, 2, 3, 4, 5))
+
+
+def test_application_count_must_be_a_whole_number():
+    with pytest.raises(ValueError, match="whole-number application_count"):
+        summarize_counts(["application_count"], [(1.5,)], (1, 2, 3, 4, 5))
+
+
+def test_application_count_is_not_a_loan_amount_count():
+    # Loan amount summaries still need record_count; other numbers next to a count fall back.
+    columns = ["mean_loan_amount", "median_loan_amount", "application_count"]
+    with pytest.raises(ValueError, match="missing columns"):
+        summarize_loan_amounts(columns, [(538500.0, 555000.0, 380)], (1,))
+    with pytest.raises(ValueError, match="mean_loan_amount must hold text labels"):
+        summarize_counts(columns, [(538500.0, 555000.0, 380)], (1,))
+
+
 def test_zero_is_reported_explicitly():
     assert summarize_counts(["record_count"], [(0,)], (1,)).splitlines()[1] == "Matching originated loans: 0."
 

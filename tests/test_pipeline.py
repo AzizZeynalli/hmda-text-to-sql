@@ -231,6 +231,17 @@ def test_single_count_answer_text(guard, context):
     assert record["answer_text"] == result.answer_text
 
 
+def test_application_count_answer_text(guard, context):
+    # q04's SQL from the live run names its count column application_count.
+    sql = "SELECT COUNT(*) AS application_count FROM applications WHERE action_taken IN (1, 2, 3, 4, 5)"
+    result, _ = ask(guard, context, sql_reply(sql, codes=(1, 2, 3, 4, 5)))
+    assert result.answer_note is None
+    assert result.answer_text.splitlines() == [
+        "Record scope: applications (action_taken 1-5). Other query filters are shown in the SQL.",
+        f"Matching applications: {EXPECTED['q04']['record_count']:,}.",
+    ]
+
+
 def test_explicit_zero_count_answer_text(guard, context):
     sql = ("SELECT COUNT(*) AS record_count FROM applications "
            "WHERE action_taken = 1 AND loan_type = 4 AND loan_amount > 1000000000")
@@ -277,9 +288,12 @@ def test_filtered_single_group_loan_amount_answer_text(guard, context):
 
 
 @pytest.mark.parametrize("sql, scope, codes, note", [
-    # the count column is not named record_count, so what it counts is not certain
-    ("SELECT COUNT(*) AS application_count FROM applications WHERE action_taken IN (1, 2, 3, 4, 5)",
-     "codes", (1, 2, 3, 4, 5), "No plain-language summary"),
+    # two count columns: which one to report is not certain
+    ("SELECT COUNT(*) AS record_count, COUNT(*) AS application_count FROM applications "
+     "WHERE action_taken IN (1, 2, 3, 4, 5)", "codes", (1, 2, 3, 4, 5),
+     "No summary: The result has more than one count column (record_count, application_count)"),
+    # a count column under another name
+    ("SELECT COUNT(*) AS n FROM applications", "all", (), "No plain-language summary"),
     # a second number next to the count
     ("SELECT county_code, COUNT(*) AS record_count, SUM(loan_amount) AS total_amount FROM applications "
      "GROUP BY county_code", "all", (), "No summary: total_amount must hold text labels"),

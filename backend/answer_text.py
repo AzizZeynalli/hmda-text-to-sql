@@ -180,11 +180,20 @@ DENIAL_COLUMNS = frozenset({
     COUNT_COLUMN,
 })
 NO_REASON_STATUSES = frozenset({"exempt", "not_applicable", "blank"})
+# Verified populations the denial summary describes, and the scope line for each. Denial reasons
+# are reported only for denied applications (3) and denied preapproval requests (7).
+DENIAL_POPULATIONS = {
+    (3,): "Denied applications only (action_taken = 3).",
+    (7,): "Denied preapproval requests only (action_taken = 7).",
+    (3, 7): "Denied applications and denied preapproval requests (action_taken 3 and 7).",
+}
 
 
 def summarize_denial_reasons(columns, rows, population_codes, truncated=False):
-    if population_codes is None or set(population_codes) != {3}:
-        raise ValueError("Only denied applications (action 3) are supported.")
+    scope = None if population_codes is None else DENIAL_POPULATIONS.get(tuple(sorted(set(population_codes))))
+    if scope is None:
+        raise ValueError("Only denied applications (action 3), denied preapproval requests (action 7), "
+                         "or both are supported.")
 
     if not DENIAL_COLUMNS.issubset(columns):
         raise ValueError("The result is missing columns needed for this summary.")
@@ -235,8 +244,7 @@ def summarize_denial_reasons(columns, rows, population_codes, truncated=False):
     reasons.sort(key=lambda reason: -reason[1])
 
     lines = [
-        "Denied applications only (action_taken = 3). "
-        "Other filters are shown in the SQL.",
+        f"{scope} Other filters are shown in the SQL.",
         f"Total matching denied records: {total:,}",
     ]
 

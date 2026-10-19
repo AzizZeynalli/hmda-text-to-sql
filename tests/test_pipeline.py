@@ -187,6 +187,66 @@ def test_denial_answer_text_matches_reference(guard, context, reference):
     assert record["answer_text"] == result.answer_text
 
 
+# The SQL from the live evaluation run for q12 (denied applications and denied preapprovals).
+LIVE_DENIAL_WITH_PREAPPROVALS_SQL = (
+    "SELECT 'reason' AS row_type, drl.label AS label, COUNT(DISTINCT a.row_id) AS record_count, 1 AS sort_group, "
+    "drl.code AS sort_code FROM denial_reasons dr JOIN applications a ON a.row_id = dr.row_id JOIN "
+    "denial_reason_labels drl ON drl.code = dr.reason_code WHERE a.action_taken IN (3, 7) GROUP BY drl.code, "
+    "drl.label UNION ALL SELECT 'no_reason_status' AS row_type, 'exempt' AS label, COUNT(*) AS record_count, "
+    "2 AS sort_group, 1 AS sort_code FROM applications WHERE action_taken IN (3, 7) AND denial_reason_status = "
+    "'exempt' UNION ALL SELECT 'no_reason_status' AS row_type, 'not_applicable' AS label, COUNT(*) AS "
+    "record_count, 2 AS sort_group, 2 AS sort_code FROM applications WHERE action_taken IN (3, 7) AND "
+    "denial_reason_status = 'not_applicable' UNION ALL SELECT 'no_reason_status' AS row_type, 'blank' AS label, "
+    "COUNT(*) AS record_count, 2 AS sort_group, 3 AS sort_code FROM applications WHERE action_taken IN (3, 7) "
+    "AND denial_reason_status = 'blank' UNION ALL SELECT 'total' AS row_type, 'total' AS label, COUNT(*) AS "
+    "record_count, 3 AS sort_group, 1 AS sort_code FROM applications WHERE action_taken IN (3, 7) ORDER BY "
+    "sort_group, record_count DESC, sort_code"
+)
+
+
+def expected_denial_lines(guard, scope_line, expected):
+    """Summary lines for an expected_results.json-style denial entry (reason ties broken by code)."""
+    labels = dict(guard.validate_and_run("SELECT code, label FROM denial_reason_labels").rows)
+    ordered = sorted((code for code, count in expected["reason_counts"].items() if count),
+                     key=lambda code: (-expected["reason_counts"][code], int(code)))
+    statuses = expected["reporting_statuses"]
+    return [
+        scope_line,
+        f"Total matching denied records: {expected['total']:,}",
+        *[f"{labels[int(code)]}: {expected['reason_counts'][code]:,} "
+          f"{'record' if expected['reason_counts'][code] == 1 else 'records'}." for code in ordered],
+        f"Without reported reasons: {statuses['exempt']:,} exempt, "
+        f"{statuses['not_applicable']:,} not applicable, {statuses['blank']:,} blank.",
+        "A record can cite several reasons, so reason counts overlap.",
+    ]
+
+
+def test_denial_with_preapprovals_answer_text_matches_expected(guard, context):
+    result, _ = ask(guard, context, sql_reply(LIVE_DENIAL_WITH_PREAPPROVALS_SQL, codes=(3, 7)))
+    assert result.answer_note is None
+    assert result.answer_text.splitlines() == expected_denial_lines(
+        guard, "Denied applications and denied preapproval requests (action_taken 3 and 7). "
+               "Other filters are shown in the SQL.", EXPECTED["q12"])
+
+
+def test_denied_preapprovals_answer_text_matches_expected(guard, context):
+    # Expected values for action_taken 7 alone: q12 (3 and 7) minus q10 (3), both computed from the CSV.
+    both, denied = EXPECTED["q12"], EXPECTED["q10"]
+    expected = {
+        "total": both["total"] - denied["total"],
+        "reason_counts": {code: both["reason_counts"][code] - denied["reason_counts"][code]
+                          for code in both["reason_counts"]},
+        "reporting_statuses": {status: both["reporting_statuses"][status] - denied["reporting_statuses"][status]
+                               for status in both["reporting_statuses"]},
+    }
+    sql = LIVE_DENIAL_WITH_PREAPPROVALS_SQL.replace("IN (3, 7)", "= 7")
+    assert sql.count("= 7") == 5
+    result, _ = ask(guard, context, sql_reply(sql, codes=(7,)))
+    assert result.answer_note is None
+    assert result.answer_text.splitlines() == expected_denial_lines(
+        guard, "Denied preapproval requests only (action_taken = 7). Other filters are shown in the SQL.", expected)
+
+
 def test_cli_prints_the_answer_text(guard, context, capsys):
     import ask as cli
 
@@ -301,9 +361,12 @@ def test_filtered_single_group_loan_amount_answer_text(guard, context):
     ("SELECT l.label, COUNT(DISTINCT d.row_id) AS record_count FROM denial_reasons d JOIN applications a "
      "ON a.row_id = d.row_id JOIN denial_reason_labels l ON l.code = d.reason_code WHERE a.action_taken = 3 "
      "GROUP BY l.label", "codes", (3,), "No plain-language summary"),
-    # a row_type result outside the denial summary's population (denials incl. preapprovals)
+    # a row_type result outside the denial summary's populations
     ("SELECT 'total' AS row_type, 'total' AS label, COUNT(*) AS record_count FROM applications "
-     "WHERE action_taken IN (3, 7)", "codes", (3, 7), "No plain-language summary"),
+     "WHERE action_taken = 1", "codes", (1,), "No plain-language summary"),
+    # a denial result for denials incl. preapprovals that lacks the reporting statuses
+    ("SELECT 'total' AS row_type, 'total' AS label, COUNT(*) AS record_count FROM applications "
+     "WHERE action_taken IN (3, 7)", "codes", (3, 7), "No summary: Missing or unexpected reporting statuses."),
     # only label tables: no records to describe
     ("SELECT label, COUNT(*) AS record_count FROM loan_type_labels GROUP BY label", "none", (),
      "No plain-language summary"),

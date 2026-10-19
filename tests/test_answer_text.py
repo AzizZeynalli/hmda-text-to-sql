@@ -297,10 +297,37 @@ def test_denial_summary_with_no_reasons():
     assert lines[2] == "Without reported reasons: 0 exempt, 0 not applicable, 0 blank."
 
 
-@pytest.mark.parametrize("codes", [None, (), (1,), (3, 7)])
-def test_denial_summary_only_for_denied_applications(codes):
-    with pytest.raises(ValueError, match="Only denied applications"):
+@pytest.mark.parametrize("codes", [None, (), (1,), (3, 8), (1, 3), (3, 7, 8)])
+def test_denial_summary_only_for_denied_populations(codes):
+    with pytest.raises(ValueError, match="Only denied applications .* denied preapproval requests"):
         summarize_denial_reasons(DENIAL_COLUMNS, DENIAL_ROWS, codes)
+
+
+@pytest.mark.parametrize("codes, scope_line", [
+    ((3,), "Denied applications only (action_taken = 3). Other filters are shown in the SQL."),
+    ((7,), "Denied preapproval requests only (action_taken = 7). Other filters are shown in the SQL."),
+    ((3, 7), "Denied applications and denied preapproval requests (action_taken 3 and 7). "
+             "Other filters are shown in the SQL."),
+    ((7, 3), "Denied applications and denied preapproval requests (action_taken 3 and 7). "
+             "Other filters are shown in the SQL."),
+])
+def test_denial_summary_names_the_verified_population(codes, scope_line):
+    lines = summarize_denial_reasons(DENIAL_COLUMNS, DENIAL_ROWS, codes).splitlines()
+    assert lines[0] == scope_line
+    # Everything after the scope line comes from the rows and is the same for each population.
+    assert lines[1:] == summarize_denial_reasons(DENIAL_COLUMNS, DENIAL_ROWS, (3,)).splitlines()[1:]
+
+
+@pytest.mark.parametrize("codes", [(7,), (3, 7)])
+def test_new_denial_populations_keep_the_checks(codes):
+    with pytest.raises(ValueError, match="exactly one total row"):
+        summarize_denial_reasons(DENIAL_COLUMNS, DENIAL_ROWS[:-1], codes)
+    with pytest.raises(ValueError, match="Missing or unexpected reporting statuses"):
+        summarize_denial_reasons(DENIAL_COLUMNS, DENIAL_ROWS[:4] + DENIAL_ROWS[5:], codes)
+    with pytest.raises(ValueError, match="exceed the total"):
+        summarize_denial_reasons(DENIAL_COLUMNS, replace_row(0, ("reason", 1, 1, "Debt-to-income ratio", 40000)), codes)
+    with pytest.raises(ValueError, match="truncated"):
+        summarize_denial_reasons(DENIAL_COLUMNS, DENIAL_ROWS, codes, truncated=True)
 
 
 def replace_row(index, row):

@@ -56,7 +56,7 @@ After the earlier denial smoke test failed, I added two SQL rules to the prompt:
 After the frozen evaluation, I extended the Python summaries and replayed
 the saved Sonnet responses offline. Numerical scoring remained unchanged:
 13 passes and 5 manual-review cases. Written summaries were produced for
-12 of the 13 numerical questions, up from 4. No new model calls were made,
+13 of the 13 numerical questions, up from 4. No new model calls were made,
 and the original evaluation files were preserved.
 
 ## Current limitations
@@ -64,15 +64,15 @@ and the original evaluation files were preserved.
 - Written summaries cover three kinds of result, all written by code from the executed rows:
   - single and grouped record counts
   - loan amount mean, median and count, overall or by group, for any verified population including all records
-  - denial reasons for denied applications (action_taken 3)
+  - denial reasons for denied applications (action_taken 3), denied preapproval requests (7), or both
 - When a result's meaning is uncertain, it is shown as a table with a fallback note, without a summary. This happens when:
   - the count column is named something other than `record_count` or `application_count`, or the result has both
   - the result has an extra number, such as a sum, or a group label that is not text
   - groups repeat
   - generic count and loan-amount summaries are skipped when the query
-  reads `denial_reasons`; the dedicated denied-application summary
+  reads `denial_reasons`; the dedicated denial summary
   remains supported
-  - it is a denial result that includes denied preapprovals (action_taken 7)
+  - a denial result is for another population, lacks the total or any reporting status, has counts above the total, or is truncated
 - Summaries name the record population, but not other filters such as county; those are only in the SQL.
 - Rates and percentages are not supported.
 - Complex population filters are rejected when the pipeline cannot verify them.

@@ -10,7 +10,7 @@ prompt tells it to write without numbers), or a clarifying question or refusal m
 
 answer_text is a plain-language summary written by code from the executed rows, only for result
 shapes with a summary function: denial reasons with reporting-status totals for denied
-applications, and loan amount statistics or record counts (single or by labelled group) for any
+applications, denied preapproval requests, or both, and loan amount statistics or record counts (single or by labelled group) for any
 verified population, all records included. Counts and loan amounts are not summarized for queries
 that read denial_reasons, whose joins can repeat records.
 Otherwise it is None and answer_note says why; the rows are still the answer.
@@ -30,10 +30,10 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from answer_text import (COUNT_COLUMNS, DENIAL_COLUMNS, LOAN_AMOUNT_COLUMNS, summarize_counts,
+from answer_text import (COUNT_COLUMNS, DENIAL_COLUMNS, DENIAL_POPULATIONS, LOAN_AMOUNT_COLUMNS, summarize_counts,
                          summarize_denial_reasons, summarize_loan_amounts)
 from model_client import ModelError
-from population import Population, PopulationError, check_declared, derive_population
+from population import PopulationError, check_declared, derive_population
 from reply import ReplyError, SqlReply, parse_reply
 from sql_guard import GuardError
 
@@ -169,8 +169,8 @@ NO_SUMMARY = "No plain-language summary is available for this kind of result yet
 # (applies(population, columns, tables), summary function), tried in order; the first that applies
 # writes the summary or explains why it cannot.
 SUMMARIES = [
-    (lambda population, columns, tables: population == Population("codes", (3,))
-     and DENIAL_COLUMNS <= columns, summarize_denial_reasons),
+    (lambda population, columns, tables: population.scope == "codes"
+     and population.codes in DENIAL_POPULATIONS and DENIAL_COLUMNS <= columns, summarize_denial_reasons),
     # Joins to denial_reasons can repeat records, so counts and amounts over them are not summarized.
     (lambda population, columns, tables: "denial_reasons" not in tables
      and LOAN_AMOUNT_COLUMNS <= columns, summarize_loan_amounts),

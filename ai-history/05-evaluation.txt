@@ -1,0 +1,1192 @@
+
+❯ <ide_opened_file>The user opened the file
+  /Users/azizzeynalli/hmda-text-to-sql/eval/expected_results.json in the IDE.
+  This may or may not be related to the current task.</ide_opened_file>
+
+❯ i added eval/questions.json and a draft eval/expected_results.json. some
+  values are pending, and the existing values need verification against the raw
+  CSV. calculate expected answers for q01–q13 directly from the CSV using
+  reference script. compare them with my draft and explain any differences.
+  leave questions 14–18 unchanged. do not do an API calls
+
+  Listed 2 directories, ran 2 shell commands (ctrl+o to expand)
+
+⏺ Every existing draft value matches the CSV exactly. Now filling in the three
+  pending entries (q05, q09, q11).
+
+⏺ Bash(.venv/bin/python - <<'EOF'
+      import json, re…)
+  ⎿  Updated eval/expected_results.json (+56 -6)
+      17    },
+      18    "q05": {
+      19      "status": "answered",
+      20 -    "reference_ready": false,                                  
+      21 -    "note": "Calculate originated-loan counts by county from th
+         -e raw CSV."                                                    
+      20 +    "groups": {                                                
+      21 +      "06037": {                                               
+      22 +        "label": "Los Angeles County",                         
+      23 +        "record_count": 95267                                  
+      24 +      },                                                       
+      25 +      "06083": {                                               
+      26 +        "label": "Santa Barbara County",                       
+      27 +        "record_count": 4538                                   
+      28 +      }                                                        
+      29 +    }                                                          
+      30    },
+      31    "q06": {
+      32      "status": "answered",
+     ...
+       71    },
+       72    "q09": {
+       73      "status": "answered",
+       66 -    "reference_ready": false,                                 
+       67 -    "note": "Export full-precision all-records statistics from
+          - reference_checks.py."                                        
+       74 +    "mean_tolerance_dollars": 0.005,                          
+       75 +    "groups": {                                               
+       76 +      "1": {                                                  
+       77 +        "label": "Conventional",                              
+       78 +        "record_count": 181368,                               
+       79 +        "mean": 601431.6196903533,                            
+       80 +        "median": 375000                                      
+       81 +      },                                                      
+       82 +      "2": {                                                  
+       83 +        "label": "FHA",                                       
+       84 +        "record_count": 22288,                                
+       85 +        "mean": 597897.0746590093,                            
+       86 +        "median": 585000                                      
+       87 +      },                                                      
+       88 +      "3": {                                                  
+       89 +        "label": "VA",                                        
+       90 +        "record_count": 5196,                                 
+     … 40 more lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I computed q01–q13 from the raw CSV and checked them against your draft. All
+  ten values you had already filled in match exactly, so there are no
+  differences to explain. I filled in the three pending entries (q05, q09, q11)
+  in eval/expected_results.json. q14–q18 are unchanged, and nothing called the
+  API.
+
+  How I computed them: a script in my scratchpad that reuses read_rows,
+  denial_status, summarize and the code tables from eval/reference_checks.py.
+  That means it runs the same checks: 208,881 rows read, no unknown codes, and
+  no invalid combinations of denial reasons. It touches neither DuckDB nor the
+  app pipeline. Script: /private/tmp/claude-501/-Users-azizzeynalli-hmda-text-to
+  -sql/74670b45-c3c8-47df-9c36-3b7dd6aa2b5a/scratchpad/compute_expected.py
+
+  Values you already had (all match):
+  - q01–q04, q06: 208,881 / 199,965 / 8,916 / 189,813 / 18,527.
+  - q07: all four loan types match on count, mean and median, with the mean at
+    full precision.
+  - q08: 380 loans, mean $538,500, median $555,000.
+  - q10: total 39,848, 39,692 with reasons, 156 exempt. All reason counts and
+    the order match.
+  - q12: total 39,950, 39,793 with reasons, 157 exempt. The counts and order (1,
+    3, 7, 4, …) match.
+  - q13: 0. The largest originated USDA loan is $755,000, so the zero isn't
+    borderline.
+
+  Values I filled in:
+  - q05 (originations by county): Los Angeles (06037) 95,267, Santa Barbara
+    (06083) 4,538. These add up to the 99,805 rows with action_taken = 1.
+  - q09 (all records, by loan type):
+
+  | Loan type    | Count   | Mean              | Median  |
+  |--------------|---------|-------------------|---------|
+  | Conventional | 181,368 | 601431.6196903533 | 375,000 |
+  | FHA          | 22,288  | 597897.0746590093 | 585,000 |
+  | VA           | 5,196   | 682024.6343341032 | 635,000 |
+  | USDA         | 29      | 233275.8620689655 | 245,000 |
+    I used the same format as q07, including mean_tolerance_dollars.
+  - q11 (Santa Barbara denials): total 1,623, 1,587 with reasons, 36 exempt,
+    none with code 10 or blank. Reason counts are 1:689, 2:19, 3:279, 4:248,
+    5:66, 6:101, 7:300, 8:1, 9:210. The order is 1, 7, 3, 4, 9, 6, 5, 2, 8.
+
+  Things to watch when scoring:
+  - q11 ranks differently from county-wide. "Credit application incomplete" (7)
+    comes ahead of "Credit history" (3) in Santa Barbara. So a query that drops
+    the county filter from the reason counts would fail on order, not just on
+    the numbers.
+  - q12 has a near-tie. Reason 7 (6,622) is ahead of reason 4 (6,621) by one
+    record. Getting the order right depends entirely on including
+    action_taken 7. With only action 3, the order would flip to 4 then 7.
+  - The script isn't in the repo. It lives only in my scratchpad, so the
+    q05/q09/q11 references can't be regenerated from the repo. I can add an
+    export function to reference_checks.py if you want them reproducible there.
+
+❯ <ide_opened_file>The user opened the file
+  /Users/azizzeynalli/hmda-text-to-sql/eval/expected_results.json in the IDE.
+  This may or may not be related to the current task.</ide_opened_file>
+
+❯ perfect - now move reference-generation script into eval/compute_expected.py.
+  keep it independent duckDB and app pipeline. make it compare against
+  expected_results.json by default and require an explicit --write flag to
+  update numerical entries. again preserve questions 14-18. document the
+  command in main README. also verify it reproduces current expectations
+
+  Listed 1 directory, ran 1 shell command (ctrl+o to expand)
+
+⏺ Write(eval/compute_expected.py)
+  ⎿  Wrote 232 lines to eval/compute_expected.py
+       1 """Compute the numerical expected answers (q01-q13) straight fro
+       2
+       3 Usage:
+         e with expected_results.json
+         e q01-q13 in expected_results.json
+       6
+          rules it reuses, this uses only
+       8 the standard library and never touches DuckDB or the app pipelin
+       9 (the clarification and refusal questions, q14-q18) are left exac
+      10 """
+     … +265 lines (ctrl+o to expand)
+
+⏺ Simplifying the leaf comparison before running it:
+
+⏺ Update(eval/compute_expected.py)
+  ⎿  Added 5 lines, removed 9 lines
+      168          return sorted(found)
+      169  
+      170      if path.endswith(".mean") and tolerance is not None and is
+           instance(stored, (int, float)):
+      171 -        if math.isclose(computed, stored, rel_tol=0, abs_tol=t
+          -olerance):                                                    
+      172 -            return []                                         
+      173 -    elif computed == stored and type(computed) is type(stored)
+          - or (                                                         
+      174 -        isinstance(computed, (int, float)) and not isinstance(
+          -computed, bool)                                               
+      175 -        and isinstance(stored, (int, float)) and not isinstanc
+          -e(stored, bool)                                               
+      176 -        and computed == stored                                
+      177 -    ):                                                        
+      178 -        return []                                             
+      179 -    return [f"{path}: expected_results.json has {stored!r}, CS
+          -V gives {computed!r}"]                                        
+      171 +        same = math.isclose(computed, stored, rel_tol=0, abs_t
+          +ol=tolerance)                                                 
+      172 +    else:                                                     
+      173 +        # 455000 and 455000.0 are equal; True and 1 are not.  
+      174 +        same = computed == stored and isinstance(computed, boo
+          +l) == isinstance(stored, bool)                                
+      175 +    return [] if same else [f"{path}: expected_results.json ha
+          +s {stored!r}, CSV gives {computed!r}"]                        
+      176  
+      177  
+      178  def to_json(data):
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Matches. Now checking that it catches a wrong value, and that --write restores
+  q01–q13 while leaving q14–q18 alone. I'll test on a tampered copy, not the
+  real file:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Works as intended. Last check: running --write on the real file should change
+  nothing except formatting:
+
+⏺ Bash(S=/private/tmp/claude-501/-Users-azizzeynalli-hmda-text-to-sql/74670b45-c
+      3c8-47df-9c36-3b7dd6aa2b5a/scratchpad && .venv/bin/python
+      eval/compute_expected.py --wr…)
+  ⎿  Updated eval/expected_results.json (+1 -1)
+      194      "executes_sql": false,
+      195      "check": "Explains that percentages are currently unsuppor
+           ted."
+      196    }
+      197 -}                                                             
+      197 +}                                                             
+
+⏺ The only change is a trailing newline at the end of the file. Now the README:
+
+⏺ Update(README.md)
+  ⎿  Added 14 lines
+      133  
+      134  Runs the baseline SQL for "average loan amount by loan type" (
+           originated loans only) and "main denial reasons" (denied appli
+           cations only), and compares the results with `eval/reference_c
+           hecks.py`, which computes the same answers from the raw CSV wi
+           thout DuckDB. It exits with status 1 if anything differs.
+      135  
+      136 +## Check the evaluation's expected results                    
+      137 +                                                              
+      138 +```bash                                                       
+      139 +.venv/bin/python eval/compute_expected.py                     
+      140 +```                                                           
+      141 +                                                              
+      142 +Recomputes the numerical expected answers (q01–q13 in `eval/qu
+          +estions.json`) from the raw CSV and compares them with `eval/e
+          +xpected_results.json`. Like `eval/reference_checks.py`, whose 
+          +row validation and denial-reason rules it reuses, it uses only
+          + the standard library and does not touch DuckDB or the app pip
+          +eline. Means are compared within each entry's `mean_tolerance_
+          +dollars`; everything else must match exactly. It exits with st
+          +atus 1 and lists the differences if anything disagrees, and ne
+          +ver changes the file unless asked:                            
+      143 +                                                              
+      144 +```bash                                                       
+      145 +.venv/bin/python eval/compute_expected.py --write             
+      146 +```                                                           
+      147 +                                                              
+      148 +`--write` replaces only the q01–q13 entries with the computed 
+          +values. The clarification and refusal entries (q14–q18) are no
+          +t computed and are left as they are.                          
+      149 +                                                              
+      150  ## Run the tests
+      151  
+      152  Run the full suite from the repository root:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The script is now at eval/compute_expected.py, and it reproduces the current
+  expectations: run without flags, it reports that all of q01–q13 match the CSV
+  and exits with 0.
+
+  What it does:
+  - Independent of DuckDB and the pipeline: it uses only the standard library
+    plus eval/reference_checks.py. From there it reuses the row checks, the
+    denial-reason rules and the code tables. It also stops if it finds a county
+    code other than 06037 or 06083.
+  - By default it only compares: it checks every field of q01–q13 against
+    eval/expected_results.json. Means can differ by up to each entry's
+    mean_tolerance_dollars; everything else has to match exactly. If anything
+    differs, it lists each difference by path (for example q11.reason_counts.7)
+    and exits with 1.
+  - --write is the only way it changes the file: it replaces just the q01–q13
+    entries and keeps the questions in their current order. q14–q18 are copied
+    over unchanged.
+
+  How I checked it:
+  - A tampered copy, not the real file: I changed a q11 reason count, removed a
+    county from q05, moved one q09 mean outside the tolerance and one q07 mean
+    inside it, and edited the text of q15. The comparison flagged exactly the
+    first three and ignored the q07 mean. --write then restored q01–q13 and kept
+    the edited q15 text.
+  - --write on the real file: the only change was a trailing newline at the end
+    of the file. You can see this when you diff it against my backup.
+  - The test suite: it still passes (302 tests).
+
+  The README.md has a new section, "Check the evaluation's expected results",
+  which covers both commands and how --write behaves. Nothing is committed yet:
+  eval/questions.json and eval/expected_results.json were already untracked, and
+  the new script is too.
+
+❯ add evaluation runner that calls the shared pipeline and scores these
+  questions against saved expectations. compare numerical results regardless of
+  SQL aliases or column order, check declared and verified populations, and
+  flag clarification/refusal wording for manual review.
+
+  make sure to save every outcome, SQL, prompt version, latency and token
+  usage. first lets test runner offline. no API calls
+
+  Listed 1 directory, ran 4 shell commands (ctrl+o to expand)
+
+⏺ I've sketched out the plan: a shared pipeline using answer_question and
+  MemoryRecorder, value-based matching for scoring results regardless of column
+  names/order, and an explicit --replies FILE/--live flag so tests never trigger
+  real API calls accidentally.
+
+⏺ Write(eval/run_eval.py)
+  ⎿  Wrote 477 lines to eval/run_eval.py
+      1 """Run the evaluation questions through the shared pipeline and s
+      2
+      3 Usage:
+      4     .venv/bin/python eval/run_eval.py --replies eval/offline_repl
+      5     .venv/bin/python eval/run_eval.py --live
+                   # one charged API call per question
+      7
+      8 One of --replies or --live is required, so a run never calls the
+        API by accident. Each question
+        model call, no retries.
+     … +603 lines (ctrl+o to expand)
+
+⏺ Now the scripted replies for the offline run. They deliberately use different
+  aliases and column orders, and some leave out code columns:
+
+⏺ Bash(.venv/bin/python - <<'EOF'
+      import json…)
+  ⎿  Created eval/offline_replies.json (+222 -0)
+        1 +{                                                             
+        2 +  "q01": {                                                    
+        3 +    "reply": {                                                
+        4 +      "kind": "sql",                                          
+        5 +      "sql": "SELECT count(*) AS n FROM applications",        
+        6 +      "population": {                                         
+        7 +        "scope": "all",                                       
+        8 +        "action_taken": []                                    
+        9 +      },                                                      
+       10 +      "assumptions": [],                                      
+       11 +      "explanation": "Counts every source record."            
+       12 +    }                                                         
+       13 +  },                                                          
+       14 +  "q02": {                                                    
+       15 +    "reply": {                                                
+       16 +      "kind": "sql",                                          
+       17 +      "sql": "SELECT count(*) AS los_angeles_records FROM appl
+          +ications WHERE county_code = '06037'",                        
+       18 +      "population": {                                         
+       19 +        "scope": "all",                                       
+       20 +        "action_taken": []                                    
+       21 +      },                                                      
+       22 +      "assumptions": [],                                      
+       23 +      "explanation": "Counts all records in Los Angeles County
+          +."                                                            
+       24 +    }                                                         
+       25 +  },                                                          
+       26 +  "q03": {                                                    
+       27 +    "reply": {                                                
+       28 +      "kind": "sql",                                          
+       29 +      "sql": "SELECT 'Santa Barbara' AS county, count(*) AS re
+          +cords FROM applications WHERE county_code = '06083'",         
+       30 +      "population": {                                         
+       31 +        "scope": "all",                                       
+       32 +        "action_taken": []                                    
+       33 +      },                                                      
+       34 +      "assumptions": [],                                      
+       35 +      "explanation": "Counts all records in Santa Barbara Coun
+          +ty."                                                          
+       36 +    }                                                         
+       37 +  },                                                          
+       38 +  "q04": {                                                    
+       39 +    "reply": {                                                
+       40 +      "kind": "sql",                                          
+     … 182 more lines (ctrl+o to expand)
+
+⏺ The offline run passes. Let me check what got saved:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I'll fix the not_truncated check so it only reports "result truncated" on
+  failure, not success. Also noting the saved run's commit is now e2e8514, since
+  it tracks the latest commit for traceability.
+⏺ Update(eval/run_eval.py)
+  ⎿  Added 3 lines, removed 2 lines
+      260          if result.result is None:
+      261              _check(checks, "result", False, "no rows were retu
+           rned (the query did not run)")
+      262          else:
+      263 -            _check(checks, "not_truncated", not result.result.
+          -truncated,                                                    
+      264 -                   f"result truncated at {result.result.row_li
+          -mit} rows")                                                   
+      263 +            truncated = result.result.truncated               
+      264 +            _check(checks, "not_truncated", not truncated,    
+      265 +                   f"result truncated at {result.result.row_li
+          +mit} rows" if truncated else "")                              
+      266              problems = compare_rows(expectation, result.result
+           .columns, result.result.rows)
+      267              _check(checks, "result", not problems, "; ".join(p
+           roblems))
+      268      else:
+
+⏺ Write(tests/test_eval_runner.py)
+  ⎿  Wrote 311 lines to tests/test_eval_runner.py
+       1 """Tests for eval/run_eval.py, offline with FakeModel (no API ke
+       2
+       3 The scripted replies in eval/offline_replies.json must all pass;
+          the variations below must be
+         s come from
+       5 eval/expected_results.json (checked against the CSV by eval/comp
+       6 """
+       7 import json
+       8 from pathlib import Path
+      10 import pytest
+     … +393 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ All 21 pass on the first run, which makes me want to confirm the county-filter
+  test really exercises what it claims:
+
+⏺ Update(tests/test_eval_runner.py)
+  ⎿  Added 8 lines, removed 4 lines
+      181  
+      182  
+      183  def test_county_filter_must_apply_to_every_part(guard, context
+           , inputs):
+      184 -    # Santa Barbara totals with county-wide reason counts.    
+      185 -    sql = denial_sql("a.action_taken = 3").replace(           
+      186 -        "WHERE a.action_taken = 3 AND a.denial_reason_status",
+          - "WHERE a.action_taken = 3 AND a.county_code = '06083' AND a.d
+          -enial_reason_status")                                         
+      184 +    # Santa Barbara reporting statuses, but county-wide reason
+          + counts and total.                                            
+      185 +    county_wide = denial_sql("a.action_taken = 3")            
+      186 +    sql = county_wide.replace("WHERE a.action_taken = 3 AND a.
+          +denial_reason_status",                                        
+      187 +                              "WHERE a.action_taken = 3 AND a.
+          +county_code = '06083' AND a.denial_reason_status")            
+      188 +    assert sql.count("06083") == 3                            
+      189      record = evaluate("q11", sql_reply(sql, [3]), guard=guard,
+            context=context, inputs=inputs)
+      190 +    detail = record["score"]["checks"]["result"]["detail"]    
+      191      assert failed_checks(record) == {"result"}
+      189 -    assert "missing reason 1" in record["score"]["checks"]["re
+          -sult"]["detail"]                                              
+      192 +    assert "missing reason 1" in detail and "missing total" in
+          + detail                                                       
+      193 +    assert "missing status" not in detail                     
+      194  
+      195  
+      196  def test_default_population_instead_of_requested_one_fails(gua
+           rd, context, inputs, replies):
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I'll add the runner to the README, next to the other eval commands and in the
+  tests table:
+
+⏺ Update(README.md)
+  ⎿  Added 17 lines
+      147  
+      148  `--write` replaces only the q01–q13 entries with the computed 
+           values. The clarification and refusal entries (q14–q18) are no
+           t computed and are left as they are.
+      149  
+      150 +## Run the evaluation                                         
+      151 +                                                              
+      152 +```bash                                                       
+      153 +# offline: scripted replies, no API key, no API calls         
+      154 +.venv/bin/python eval/run_eval.py --replies eval/offline_repli
+          +es.json                                                       
+      155 +                                                              
+      156 +# live: one charged API call per question (18 in total)       
+      157 +.venv/bin/python eval/run_eval.py --live                      
+      158 +```                                                           
+      159 +                                                              
+      160 +Each question in `eval/questions.json` goes through the same p
+          +ipeline as the app and is scored against `eval/expected_result
+          +s.json`. One of `--replies` or `--live` is required. Use `--on
+          +ly q01,q10` to run some questions, and `--out DIR` to change w
+          +here runs are saved (default `data/eval_runs/`).              
+      161 +                                                              
+      162 +- **Answered questions** pass when the status matches, the dec
+          +lared and the verified populations both equal the question's p
+          +opulation, the result is not truncated, and the rows hold exac
+          +tly the expected numbers. Rows are compared by value, so colum
+          +n names and order do not matter. Each expected count, group, d
+          +enial reason, reporting status and total must match one row, a
+          +nd no row may be left over. Means only have to be within `mean
+          +_tolerance_dollars`; everything else must be exact. Denial rea
+          +sons must also be in the expected order.                      
+      163 +- **Clarifications and refusals** are marked `review` when the
+          + status matches and no SQL was produced, because the wording n
+          +eeds a person to read it. The wording and what to check are li
+          +sted in the run summary.                                      
+      164 +                                                              
+      165 +Each run gets a folder holding `records.jsonl` and `summary.js
+          +on`. `records.jsonl` has one line per question: the score, the
+          + SQL, the raw reply, the prompt version, latency, token usage,
+          + errors and the result rows. `summary.json` has the verdicts, 
+          +the items to review, token and latency totals, the model, the 
+          +prompt version, the git commit and hashes of the input files. 
+          +The command exits with status 1 if any question fails.        
+      166 +                                                              
+      167  ## Run the tests
+      168  
+      169  Run the full suite from the repository root:
+
+⏺ Update(README.md)
+  ⎿  Added 1 line
+      188  | `tests/test_pipeline.py` | the pipeline end to end with a fa
+           ke model, checked against the reference values |
+      189  | `tests/test_answer_text.py` | summaries written from result 
+           rows |
+      190  | `tests/test_frontend_serving.py` | serving the built UI: `/`
+           , assets, API routes and 405s alongside it, JSON 404 for unkno
+           wn `/api/` paths, and API-only startup without a build (uses a
+            stand-in build, so it does not need `npm run build`) |
+      191 +| `tests/test_eval_runner.py` | the evaluation runner: the scr
+          +ipted offline run passes and saves every outcome; wrong popula
+          +tions, values, order, missing or extra rows, SQL for unanswera
+          +ble questions and model errors are caught |                   
+      192  | `tests/test_api.py` | the HTTP API: response for each status
+           , input validation, the concurrency limit (503, slots freed af
+           ter errors), JSON-safe numbers, and the startup wiring in `scr
+           ipts/serve.py` |
+      193  
+      194  See `docs/sql-guard.md` for what the guard enforces and the li
+           mits of its resource controls.
+
+⏺ I added the evaluation runner at eval/run_eval.py and tested it offline only,
+  with no API calls. Running it on scripted replies for all 18 questions gives
+  13 passes, 0 failures and 5 marked for manual review. The full suite passes
+  (323 tests, 21 of them new in tests/test_eval_runner.py).
+
+  How it works
+  - Explicit mode: you have to choose --replies FILE (offline, scripted model)
+    or --live, so a plain run can never make a charged call. Each question goes
+    through answer_question, the same pipeline the app uses: one model call, no
+    retries.
+  - Results compared by value: every expected count, group, denial reason,
+    reporting status and total must match exactly one result row, and no row may
+    be left over. A row matches when the expected numbers are in its numeric
+    cells, with each number in its own cell, and another cell names the item by
+    code or by a label word ("FHA", "collateral", "exempt", "Santa Barbara").
+    Column names and order don't matter. Means only have to be within the
+    tolerance; everything else must be exact. Denial reasons must also be in the
+    expected order.
+  - Populations: the population the model declared and the one read from the SQL
+    must both equal the question's population.
+  - Clarifications and refusals: if the status is right and no SQL was produced,
+    the question is marked review. Its wording is printed and saved in the
+    summary next to that question's check text from questions.json.
+  - What gets saved: each run gets its own folder under data/eval_runs/, which
+    isn't committed. records.jsonl gets one line per question, written as soon
+    as it finishes, so a crash doesn't lose earlier results. Each line holds the
+    pipeline's request record (SQL, raw reply, prompt version, latency, token
+    usage, errors) plus the reply, the result rows and the score. summary.json
+    holds the verdicts, the review items, token and latency totals, the model,
+    the prompt version, the git commit and hashes of the input files.
+
+  Offline replies: eval/offline_replies.json holds a correct reply for every
+  question. I wrote them with deliberately different aliases and column orders;
+  some return only labels, without code columns.
+
+  What the tests show it catches:
+  - answering q09 (all records) or q12 (including preapprovals) with the default
+    population
+  - a declared population that doesn't match the SQL
+  - a county filter applied to only part of a denial query
+  - denial reasons in the wrong order
+  - missing reporting-status or total rows
+  - an empty result where an explicit zero is required
+  - extra rows
+  - a mean outside the tolerance
+  - SQL, a refusal or a clarification where a different status is expected
+  - model errors, which are saved with their latency
+
+  Limits of the matching
+  - Pivoted results fail: a result with one row and a column per reason won't
+    match, even if every number is right.
+  - Fixed label words: the words that identify items are a short list in the
+    script. A total row has to contain "total" or "all", so a total labelled
+    only "Denied applications" would be reported as an unexpected row.
+
+  I also documented both commands and the scoring rules in README.md. Nothing is
+  committed: run_eval.py, offline_replies.json and the new test file are
+  untracked. A live run (--live) makes 18 charged calls; I haven't run it.
+
+❯ tighten scoring so numeric cells must represent the intended metrics , not
+  just contain matching values. add tests where mean and median are swapped and
+  where an incorrect count is accompanied by the expected value in helper
+  column - both must fail. keep alias flexibility where the metric mapping is
+  clear - mark uncertain mappings for manual review. also recognize total rows
+  by row_type = 'total' when present. no live calls yet
+
+⏺ The scorer currently matches cells row by row, so any cell holding the right
+  number counts. I'll change it to map each metric to one column for the whole
+  result:
+  - Column names first: a column whose name clearly names a metric (avg_amount,
+    med, n, record_count and similar) is mapped to that metric, and its values
+    must be right.
+  - Fallbacks: if no column is named for a metric, the only remaining unnamed
+    numeric column is used. Helper-looking columns (code, part, sort_order and
+    similar) are never used for a metric.
+  - Anything else is a guess: the values decide which column is which, and the
+    question goes to manual review.
+
+  Read 1 file (ctrl+o to expand)
+
+⏺ I'll rewrite the file, since the matching, scoring and report sections all
+  change:
+
+  Made 1 scratchpad edit +337, searched for 1 pattern (ctrl+o to expand)
+
+⏺ Bash(.venv/bin/python - <<'EOF'
+      from pathlib import Path…)
+  ⎿  Updated eval/run_eval.py (+170 -33)
+      29  """
+      30  import argparse
+      31  import hashlib
+      32 +import itertools                                               
+      33  import json
+      34  import re
+      35  import subprocess
+     ...
+       88  WITH_REASONS_ALIASES = [("reasons",)]
+       89  
+       90  
+       90 -# --- Matching result rows to expected items -----------------
+          -----------------------------------                            
+       91 +# --- Mapping columns to metrics -----------------------------
+          +------------------------------------                          
+       92 +                                                              
+       93 +# Words in a column name that say which metric it holds (split
+          + like cell labels, so                                         
+       94 +# "avg_amount" -> {"avg", "amount"}). A column naming exactly 
+          +one metric is that metric's column.                           
+       95 +METRIC_WORDS = {                                              
+       96 +    "mean": {"mean", "avg", "average"},                       
+       97 +    "median": {"median", "med", "p50"},                       
+       98 +    "record_count": {"count", "cnt", "n", "num", "number", "re
+          +cords", "loans", "applications",                              
+       99 +                     "total", "freq", "frequency"},           
+      100 +}                                                             
+      101 +# Words that mark a numeric column as a code, key or sort help
+          +er, never a metric.                                           
+      102 +HELPER_WORDS = {"code", "type", "part", "section", "sort", "or
+          +der", "rank", "id", "key", "position",                        
+      103 +                "slot", "county", "reason", "status", "row", "
+          +label", "seq", "index", "idx", "helper"}                      
+      104 +                                                              
+      105 +# row_type values (the domain rules' denial result shape) and 
+          +the item kinds they may hold.                                 
+      106 +ROW_TYPE_KINDS = {"reason": {"reason"}, "no_reason_status": {"
+          +status"}, "total": {"total"}}                                 
+      107 +                                                              
+      108  
+      109  @dataclass
+      110  class Item:
+      111      name: str                         # e.g. "reason 3", "grou
+           p 06037", "total"
+      112 +    kind: str                         # group, reason, status,
+          + total, with_reasons, result                                  
+      113      metrics: dict                     # metric name -> (expect
+           ed value, tolerance)
+      114      codes: tuple = ()                 # codes that identify th
+           e item (as int or digit string)
+      115      aliases: list = field(default_factory=list)
+     ...
+      121          return f"{self.name} ({values})"
+      122  
+      123  
+      124 +@dataclass                                                    
+     … 256 more lines (ctrl+o to expand)
+
+⏺ I'll update the docstring to cover the new rules, and I also spotted a bug
+  where a clarification's question field was overwriting the evaluation question
+  in to_review — I'll fix that by nesting the review details under their own
+  key.
+
+⏺ Update(eval/run_eval.py)
+  ⎿  Added 17 lines, removed 7 lines
+      12  - status must equal the expected status.
+      13  - answered: the declared population (from the reply) and the ve
+          rified population (read from the
+      14    SQL) must both equal the question's population; the result mu
+          st not be truncated; and the rows
+      15 -  must hold the expected numbers. Rows are compared by value, n
+         -ot by column name or position:                                 
+      16 -  every expected item (a count, a group, a denial reason, a rep
+         -orting status, the total) must                                 
+      17 -  match exactly one row, and every row must match an item. A ro
+         -w matches an item when the item's                              
+      18 -  numbers are in distinct numeric cells (means within mean_tole
+         -rance_dollars, everything else                                 
+      19 -  exact) and, for keyed items, another cell names it (its code,
+         - or a label word such as "FHA",                                
+      20 -  "collateral" or "exempt"). Denial reasons must also appear in
+         - the expected order. Reasons with                              
+      21 -  a zero count may be omitted, as GROUP BY omits them.         
+      15 +  must hold the expected numbers in the columns that represent 
+         +them.                                                          
+      16 +  First each metric (record_count, mean, median) is mapped to o
+         +ne column for the whole result,                                
+      17 +  whatever its position. A numeric column whose name names exac
+         +tly one metric is that metric's                                
+      18 +  column ("avg_amount" -> mean, "med" -> median, "n" or "origin
+         +ated_loans" -> record_count);                                  
+      19 +  columns named like codes, keys or sort helpers ("code", "part
+         +", "sort_order") are never                                     
+      20 +  metrics. A metric no column names may take the only unnamed n
+         +umeric column left. Any other                                  
+      21 +  mapping is guessed from the values and, if a guess fits, the 
+         +question is marked "review" so a                               
+      22 +  person can confirm the columns from the SQL; a value in some 
+         +other column never satisfies a                                 
+      23 +  metric whose column is clear.                                
+      24 +  Then every expected item (a count, a group, a denial reason, 
+         +a reporting status, the total)                                 
+      25 +  must match exactly one row, and every row must match an item.
+         + A row matches an item when each                               
+      26 +  metric's column holds the item's value (means within mean_tol
+         +erance_dollars, everything else                                
+      27 +  exact) and, for keyed items, a non-metric cell names it (its 
+         +code, or a label word such as                                  
+      28 +  "FHA", "collateral" or "exempt"). When a row_type column is p
+         +resent, its 'reason',                                          
+      29 +  'no_reason_status' and 'total' values decide which kind of it
+         +em a row can be, and a row with                                
+      30 +  row_type 'total' is the total whatever its label says. Denial
+         + reasons must also appear in the                               
+      31 +  expected order. Reasons with a zero count may be omitted, as 
+         +GROUP BY omits them.                                           
+      32  - clarification / refused: no SQL may have run. The wording can
+          not be scored automatically, so a
+      33    run that passes these checks is marked "review" for a person 
+          to read.
+      34  
+
+⏺ Update(eval/run_eval.py)
+  ⎿  Added 1 line, removed 1 line
+      523                                      if not check["ok"]}
+      524              for record in records if record["score"]["verdict"
+           ] == "fail"
+      525          },
+      526 -        "to_review": {record["question_id"]: {"question": reco
+          -rd["question"], **record["score"]["review"]}                  
+      526 +        "to_review": {record["question_id"]: {"question": reco
+          +rd["question"], "review": record["score"]["review"]}          
+      527                        for record in records if record["score"]
+           ["verdict"] == "review"},
+      528          "usage_totals": _usage_totals(records),
+      529          "model_latency_seconds": {"total": sum(latencies), "ma
+           x": max(latencies, default=None)},
+
+⏺ Update(eval/run_eval.py)
+  ⎿  Added 6 lines, removed 2 lines
+      566          line += "\n" + "\n".join(f"      - {problem}" for prob
+           lem in failed)
+      567      elif verdict == "review":
+      568          review = record["score"]["review"]
+      569 -        wording = review.get("question") or f"({review.get('re
+          -ason')}) {review.get('message')}"                             
+      570 -        line += f"\n      wording: {wording}"                 
+      569 +        if review["kind"] == "metric_mapping":                
+      570 +            line += f"\n      guessed columns: {review['guesse
+          +d']} ({review['note']})"                                      
+      571 +        elif review["kind"] == "clarification":               
+      572 +            line += f"\n      wording: {review['question']}"  
+      573 +        else:                                                 
+      574 +            line += f"\n      wording: ({review['reason']}) {r
+          +eview['message']}"                                            
+      575      print(line)
+      576  
+      577  
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The file changed on disk due to the splice. Three failures are outdated tests,
+  but the fourth is a real bug: with zero rows, no column counts as numeric, so
+  q13's n column isn't mapped—fixing by treating columns with no non-null
+  values as numeric.
+
+⏺ Update(eval/run_eval.py)
+  ⎿  Added 7 lines, removed 7 lines
+      163  
+      164  
+      165  def _numeric_columns(columns, rows):
+      166 -    """Indexes of columns whose non-null values are all number
+          -s (and that have at least one)."""                            
+      167 -    numeric = []                                              
+      168 -    for i in range(len(columns)):                             
+      169 -        values = [row[i] for row in rows if row[i] is not None
+          -]                                                             
+      170 -        if values and all(_is_number(value) for value in value
+          -s):                                                           
+      171 -            numeric.append(i)                                 
+      172 -    return numeric                                            
+      166 +    """Indexes of columns whose non-null values are all number
+          +s.                                                            
+      167  
+      168 +    A column with no values (an empty result) counts, so its n
+          +ame can still map it: an empty                                
+      169 +    result for "how many ..." then fails as a missing row rath
+          +er than as an unmappable column.                              
+      170 +    """                                                       
+      171 +    return [i for i in range(len(columns))                    
+      172 +            if all(_is_number(row[i]) for row in rows if row[i
+          +] is not None)]                                               
+      173  
+      174 +                                                              
+      175  def map_metrics(columns, rows, metrics):
+      176      """(clear mapping {metric: column index}, how {metric: how
+           }, unresolved metrics, candidate columns).
+      177  
+
+  Read 1 file (ctrl+o to expand)
+
+⏺ Now updating the outdated tests and adding the new ones:
+
+⏺ Update(tests/test_eval_runner.py)
+  ⎿  Added 4 lines, removed 3 lines
+      109      assert summary["counts"] == {"pass": 13, "fail": 0, "revie
+           w": 5}
+      110      assert summary["prompt_version"] == context.version
+      111      assert set(summary["to_review"]) == {"q14", "q15", "q16", 
+           "q17", "q18"}
+      112 -    assert summary["to_review"]["q14"]["kind"] == "clarificati
+          -on"                                                           
+      113 -    assert summary["to_review"]["q15"]["message"]             
+      114 -    assert summary["to_review"]["q15"]["what_to_check"] == que
+          -stions["q15"]["check"]                                        
+      112 +    assert summary["to_review"]["q14"]["question"] == question
+          +s["q14"]["question"]                                          
+      113 +    assert summary["to_review"]["q14"]["review"]["kind"] == "c
+          +larification"                                                 
+      114 +    assert summary["to_review"]["q15"]["review"]["message"]   
+      115 +    assert summary["to_review"]["q15"]["review"]["what_to_chec
+          +k"] == questions["q15"]["check"]                              
+      116  
+      117      saved = [json.loads(line) for line in (run_dir / "records.
+           jsonl").read_text().splitlines()]
+      118      assert [record["question_id"] for record in saved] == list
+           (questions)
+
+⏺ Update(tests/test_eval_runner.py)
+  ⎿  Added 146 lines, removed 10 lines
+      232      _, expected = inputs
+      233      q08 = expected["q08"]
+      234      columns = ["mean", "median", "count"]
+      235 -    assert run_eval.compare_rows(q08, columns, [[q08["mean"] +
+          - 0.004, q08["median"], q08["record_count"]]]) == []           
+      236 -    problems = run_eval.compare_rows(q08, columns, [[q08["mean
+          -"] + 0.01, q08["median"], q08["record_count"]]])              
+      237 -    assert problems and problems[0].startswith("missing result
+          -")                                                            
+      235 +    within = run_eval.compare_rows(q08, columns, [[q08["mean"]
+          + + 0.004, q08["median"], q08["record_count"]]])               
+      236 +    assert within.problems == [] and not within.uncertain     
+      237 +    outside = run_eval.compare_rows(q08, columns, [[q08["mean"
+          +] + 0.01, q08["median"], q08["record_count"]]])               
+      238 +    assert outside.problems and outside.problems[0].startswith
+          +("missing result")                                            
+      239  
+      240  
+      240 -def test_each_metric_needs_its_own_cell():                    
+      241 -    item = run_eval.Item("result", {"record_count": (5, 0), "m
+          -edian": (5, 0)}, keyed=False)                                 
+      242 -    assert not run_eval.row_matches([5], item)                
+      243 -    assert run_eval.row_matches([5, 5], item)                 
+      241 +def test_identifying_cell_cannot_be_the_metric():             
+      242 +    keyed = run_eval.Item("group 2", "group", {"record_count":
+          + (2, 0)}, codes=("2",))                                       
+      243 +    assert not run_eval.row_matches([2], keyed, {"record_count
+          +": 0})                                                        
+      244 +    assert run_eval.row_matches(["2", 2], keyed, {"record_coun
+          +t": 1})                                                       
+      245  
+      245 -    keyed = run_eval.Item("group 2", {"record_count": (2, 0)},
+          - codes=("2",))                                                
+      246 -    assert not run_eval.row_matches([2], keyed), "the identify
+          -ing cell cannot also be the count"                            
+      247 -    assert run_eval.row_matches(["2", 2], keyed)              
+      246  
+      247 +# --- Answered: numbers must be in the columns that represent 
+          +the metric -----------------------                            
+      248  
+      249 +Q08_FILTER = "WHERE action_taken = 1 AND county_code = '06083'
+          + AND loan_type = 2"                                           
+      250 +                                                              
+      251 +                                                              
+      252 +def test_swapped_mean_and_median_fail(guard, context, inputs):
+      253 +    swapped = f"""                                            
+      254 +    SELECT median(loan_amount) AS mean_loan_amount, avg(loan_a
+          +mount) AS median_loan_amount,                                 
+      255 +           count(*) AS record_count                           
+      256 +    FROM applications {Q08_FILTER}                            
+      257 +    """                                                       
+      258 +    record = evaluate("q08", sql_reply(swapped, [1]), guard=gu
+          +ard, context=context, inputs=inputs)                          
+      259 +    assert record["score"]["verdict"] == "fail"               
+      260 +    assert failed_checks(record) == {"result"}                
+      261 +                                                              
+      262 +    grouped = """                                             
+      263 +    SELECT l.label AS loan_type, count(*) AS record_count,    
+      264 +           median(a.loan_amount) AS avg_amount, avg(a.loan_amo
+          +unt) AS med_amount                                            
+      265 +    FROM applications AS a JOIN loan_type_labels AS l ON l.cod
+          +e = a.loan_type                                               
+      266 +    WHERE a.action_taken = 1                                  
+      267 +    GROUP BY l.label                                          
+      268 +    """                                                       
+      269 +    record = evaluate("q07", sql_reply(grouped, [1]), guard=gu
+          +ard, context=context, inputs=inputs)                          
+      270 +    assert record["score"]["verdict"] == "fail"               
+      271 +    assert failed_checks(record) == {"result"}                
+      272 +                                                              
+      273 +                                                              
+      274 +@pytest.mark.parametrize("count_name, helper_name", [         
+      275 +    ("record_count", "row_order"),    # the count column is na
+          +med                                                           
+      276 +    ("x", "sort_key"),                # the count column is th
+          +e only non-helper numeric column                              
+      277 +])                                                            
+      278 +def test_wrong_count_with_expected_value_in_helper_column_fail
+          +s(guard, context, inputs, count_name, helper_name):           
+      279 +    # count(DISTINCT loan_amount) is the wrong count; count(*)
+          + in the helper column is the expected one.                    
+      280 +    sql = f"SELECT count(DISTINCT loan_amount) AS {count_name}
+          +, count(*) AS {helper_name} FROM applications"                
+      281 +    record = evaluate("q01", sql_reply(sql, "all"), guard=guar
+          +d, context=context, inputs=inputs)                            
+      282 +    assert record["rows"][0][1] == inputs[1]["q01"]["record_co
+          +unt"]                                                         
+      283 +    assert record["score"]["verdict"] == "fail"               
+      284 +    assert failed_checks(record) == {"result"}                
+      285 +    assert f"record_count -> {count_name!r}" in record["score"
+          +]["checks"]["metric_mapping"]["detail"]                       
+      286 +                                                              
+      287 +                                                              
+      288 +def test_wrong_group_count_with_expected_value_in_helper_colum
+          +n_fails(guard, context, inputs):                              
+      289 +    sql = """                                                 
+      290 +    SELECT l.label, count(DISTINCT a.loan_amount) AS record_co
+          +unt, count(*) AS rank_helper,                                 
+      291 +           avg(a.loan_amount) AS mean_loan_amount, median(a.lo
+          +an_amount) AS median_loan_amount                              
+      292 +    FROM applications AS a JOIN loan_type_labels AS l ON l.cod
+          +e = a.loan_type                                               
+      293 +    WHERE a.action_taken = 1                                  
+      294 +    GROUP BY l.label                                          
+      295 +    """                                                       
+      296 +    record = evaluate("q07", sql_reply(sql, [1]), guard=guard,
+          + context=context, inputs=inputs)                              
+      297 +    assert record["score"]["verdict"] == "fail"               
+      298 +    assert failed_checks(record) == {"result"}                
+      299 +                                                              
+      300 +                                                              
+      301 +def test_unclear_column_names_are_guessed_and_marked_for_revie
+          +w(guard, context, inputs):                                    
+      302 +    sql = f"SELECT avg(loan_amount) AS a, median(loan_amount) 
+          +AS b, count(*) AS c FROM applications {Q08_FILTER}"           
+      303 +    record = evaluate("q08", sql_reply(sql, [1]), guard=guard,
+          + context=context, inputs=inputs)                              
+      304 +    score = record["score"]                                   
+      305 +    assert score["verdict"] == "review"                       
+      306 +    assert score["checks"]["metric_mapping"]["uncertain"] is T
+          +rue                                                           
+      307 +    assert score["review"]["kind"] == "metric_mapping"        
+      308 +    assert score["review"]["guessed"] == {"record_count": "c",
+          + "mean": "a", "median": "b"}                                  
+      309 +                                                              
+      310 +                                                              
+      311 +def test_named_columns_stay_certain_and_only_the_unclear_one_i
+          +s_guessed(guard, context, inputs):                            
+      312 +    sql = f"""                                                
+      313 +    SELECT avg(loan_amount) AS mean_loan_amount, median(loan_a
+          +mount) AS p, count(*) AS q                                    
+      314 +    FROM applications {Q08_FILTER}                            
+      315 +    """                                                       
+      316 +    record = evaluate("q08", sql_reply(sql, [1]), guard=guard,
+          + context=context, inputs=inputs)                              
+      317 +    assert record["score"]["verdict"] == "review"             
+      318 +    assert record["score"]["review"]["guessed"] == {"record_co
+          +unt": "q", "median": "p"}                                     
+      319 +    assert record["score"]["review"]["mapping"]["mean"] == "me
+          +an_loan_amount"                                               
+      320 +                                                              
+      321 +                                                              
+      322 +def test_guessed_mapping_with_wrong_values_fails(guard, contex
+          +t, inputs):                                                   
+      323 +    sql = f"""                                                
+      324 +    SELECT avg(loan_amount) AS a, max(loan_amount) AS b, count
+          +(*) AS c FROM applications {Q08_FILTER}                       
+      325 +    """                                                       
+      326 +    record = evaluate("q08", sql_reply(sql, [1]), guard=guard,
+          + context=context, inputs=inputs)                              
+      327 +    assert record["score"]["verdict"] == "fail"               
+      328 +    assert "no assignment fits" in record["score"]["checks"]["
+          +result"]["detail"]                                            
+      329 +    assert record["score"]["review"] is None                  
+      330 +                                                              
+      331 +                                                              
+      332 +def test_sole_unnamed_count_column_is_certain(guard, context, 
+          +inputs):                                                      
+      333 +    sql = "SELECT count(*) AS purchased FROM applications WHER
+          +E action_taken = 6"                                           
+      334 +    record = evaluate("q06", sql_reply(sql, [6]), guard=guard,
+          + context=context, inputs=inputs)                              
+      335 +    assert record["score"]["verdict"] == "pass"               
+      336 +    assert "(only numeric column)" in record["score"]["checks"
+          +]["metric_mapping"]["detail"]                                 
+      337 +                                                              
+      338 +                                                              
+      339 +# --- Answered: row_type identifies the total ----------------
+          +------------------------------------                          
+      340 +                                                              
+      341 +def denial_with_row_type(total_label):                        
+      342 +    return f"""                                               
+      343 +SELECT 'reason' AS row_type, l.label, count(DISTINCT d.row_id)
+          + AS record_count, d.reason_code AS code                       
+      344 +FROM denial_reasons AS d                                      
+      345 +JOIN applications AS a ON a.row_id = d.row_id                 
+      346 +JOIN denial_reason_labels AS l ON l.code = d.reason_code      
+      347 +WHERE a.action_taken = 3                                      
+      348 +GROUP BY d.reason_code, l.label                               
+      349 +UNION ALL                                                     
+      350 +SELECT 'no_reason_status', 'exempt', count(*), NULL FROM appli
+          +cations AS a                                                  
+      351 +WHERE a.action_taken = 3 AND a.denial_reason_status = 'exempt'
+      352 +UNION ALL                                                     
+      353 +SELECT 'no_reason_status', 'not_applicable', count(*), NULL FR
+          +OM applications AS a                                          
+      354 +WHERE a.action_taken = 3 AND a.denial_reason_status = 'not_app
+          +licable'                                                      
+      355 +UNION ALL                                                     
+      356 +SELECT 'no_reason_status', 'blank', count(*), NULL FROM applic
+          +ations AS a                                                   
+      357 +WHERE a.action_taken = 3 AND a.denial_reason_status = 'blank' 
+      358 +UNION ALL                                                     
+      359 +SELECT 'total', '{total_label}', count(*), NULL FROM applicati
+          +ons AS a WHERE a.action_taken = 3                             
+      360 +ORDER BY record_count DESC                                    
+      361 +"""                                                           
+      362 +                                                              
+      363 +                                                              
+      364 +def test_total_row_recognized_by_row_type(guard, context, inpu
+          +ts):                                                          
+      365 +    sql = denial_with_row_type("Denied applications")    # no 
+          +"total" or "all" in the label                                 
+      366 +    record = evaluate("q10", sql_reply(sql, [3]), guard=guard,
+          + context=context, inputs=inputs)                              
+      367 +    assert record["score"]["verdict"] == "pass", record["score
+          +"]                                                            
+      368 +                                                              
+      369 +                                                              
+      370 +def test_row_type_restricts_what_a_row_can_be():              
+      371 +    expectation = {"status": "answered", "total": 5, "with_rea
+          +sons": 5,                                                     
+      372 +                   "reporting_statuses": {"exempt": 0, "not_ap
+          +plicable": 0, "blank": 0},                                    
+      373 +                   "reason_counts": {str(code): 5 if code == 9
+          + else 0 for code in range(1, 10)},                            
+      374 +                   "reason_order": ["9", "1", "2", "3", "4", "
+          +5", "6", "7", "8"]}                                           
+      375 +    columns = ["row_type", "label", "record_count"]           
+      376 +    statuses = [["no_reason_status", status, 0] for status in 
+          +("exempt", "not_applicable", "blank")]                        
+      377 +                                                              
+      378 +    good = run_eval.compare_rows(expectation, columns, [["reas
+          +on", "Other", 5], *statuses, ["total", "Denied", 5]])         
+      379 +    assert good.problems == []                                
+      380 +                                                              
+      381 +    # A reason-labelled row cannot stand in for the total, eve
+          +n with the right number.                                      
+      382 +    bad = run_eval.compare_rows(expectation, columns, [["reaso
+          +n", "Other", 5], *statuses, ["reason", "All", 5]])            
+      383 +    assert "missing total (record_count=5)" in bad.problems   
+      384 +                                                              
+      385 +                                                              
+      386  # --- Clarifications and refusals ----------------------------
+           ----------------------------------
+      387  
+      388  def test_refusal_wording_is_flagged_for_review(guard, context,
+            inputs, replies):
+
+  Ran 1 shell command (ctrl+o to expand)
+⏺ All 31 pass. Before trusting the new tests, I'll check they fail for the
+  reason they claim and not something incidental:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Each case fails or goes to review for the intended reason. Now the README
+  scoring rules, then the full suite and an offline run:
+
+⏺ Update(README.md)
+  ⎿  Added 5 lines, removed 1 line
+      159  
+      160  Each question in `eval/questions.json` goes through the same p
+           ipeline as the app and is scored against `eval/expected_result
+           s.json`. One of `--replies` or `--live` is required. Use `--on
+           ly q01,q10` to run some questions, and `--out DIR` to change w
+           here runs are saved (default `data/eval_runs/`).
+      161  
+      162 -- **Answered questions** pass when the status matches, the dec
+          -lared and the verified populations both equal the question's p
+          -opulation, the result is not truncated, and the rows hold exac
+          -tly the expected numbers. Rows are compared by value, so colum
+          -n names and order do not matter. Each expected count, group, d
+          -enial reason, reporting status and total must match one row, a
+          -nd no row may be left over. Means only have to be within `mean
+          -_tolerance_dollars`; everything else must be exact. Denial rea
+          -sons must also be in the expected order.                      
+      162 +- **Answered questions** pass when the status matches, the dec
+          +lared and the verified populations both equal the question's p
+          +opulation, the result is not truncated, and the expected numbe
+          +rs are in the columns that represent them.                    
+      163 +  - **Mapping columns to metrics.** Each metric (count, mean, 
+          +median) is mapped to one column for the whole result, wherever
+          + that column sits. A numeric column whose name clearly names o
+          +ne metric is used for it: `avg_amount` is the mean, `med` the 
+          +median, `n` or `originated_loans` the count. Columns named lik
+          +e codes or sort helpers (`code`, `part`, `sort_order`) are nev
+          +er metrics. A metric that no column names may use the only unn
+          +amed numeric column left.                                     
+      164 +  - **Guessed mappings.** Any other mapping is guessed from th
+          +e values. If a guess fits, the question is marked `review`, an
+          +d the summary lists the guessed columns so a person can confir
+          +m them from the SQL. When a metric's column is clear, a matchi
+          +ng value in some other column never counts, so swapped means a
+          +nd medians, or a wrong count next to a helper column holding t
+          +he right number, fail.                                        
+      165 +  - **Matching rows.** Each expected count, group, denial reas
+          +on, reporting status and total must match one row, and no row 
+          +may be left over. Means only have to be within `mean_tolerance
+          +_dollars`; everything else must be exact.                     
+      166 +  - **Denial results.** When there is a `row_type` column, it 
+          +decides which kind of item a row can be, and a row with `row_t
+          +ype` `'total'` is the total whatever its label says. Denial re
+          +asons must be in the expected order.                          
+      167  - **Clarifications and refusals** are marked `review` when the
+            status matches and no SQL was produced, because the wording n
+           eeds a person to read it. The wording and what to check are li
+           sted in the run summary.
+      168  
+      169  Each run gets a folder holding `records.jsonl` and `summary.js
+           on`. `records.jsonl` has one line per question: the score, the
+            SQL, the raw reply, the prompt version, latency, token usage,
+            errors and the result rows. `summary.json` has the verdicts, 
+           the items to review, token and latency totals, the model, the 
+           prompt version, the git commit and hashes of the input files. 
+           The command exits with status 1 if any question fails.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The scorer now checks that each number is in the column that represents its
+  metric, not just somewhere in the row. The swapped mean/median and the
+  wrong-count-plus-helper cases both fail. The offline run still gives 13 passes
+  and 5 to review, every one of the 13 with a clear mapping, and the full suite
+  passes (333 tests). No live calls were made.
+
+  How metrics are mapped, in eval/run_eval.py: each metric is tied to one column
+  for the whole result before any rows are compared.
+  1. By name: a numeric column whose name names exactly one metric is used for
+     it (avg_amount → mean, med → median, n or originated_loans → count). Its
+     values must be right; a matching number in another column no longer counts.
+  2. Helper columns: names like code, part, sort_order or rank_helper are never
+     used for a metric.
+  3. Only column left: a metric that no column names takes the last unnamed
+     numeric column, as with purchased in q06.
+  4. Guessed: anything else is guessed from the values. If a guess fits, the
+     question is marked review, and the guessed columns are listed next to the
+     ones mapped by name. If no guess fits, it fails.
+
+  Every answered record now saves its mapping and how each metric was mapped,
+  e.g. mean -> 'avg_amount' (named).
+
+  Total rows: when a row_type column is present, it decides what a row can be. A
+  row with row_type 'total' is the total whatever its label says, and a
+  'reason' row can no longer stand in for the total.
+
+  New tests, in tests/test_eval_runner.py. These fail:
+  - mean and median swapped, both for q08 and for the grouped q07
+  - a wrong count (count(DISTINCT loan_amount)) next to a helper column holding
+    the correct 208,881, with the count column named and also unnamed
+  - the same thing within groups (q07)
+  - a guessed mapping whose values don't fit
+
+  These go to review:
+  - columns named a, b, c
+  - a mix where mean_loan_amount is mapped by name and only the other two
+    columns are guessed
+
+  These pass:
+  - a total labelled "Denied applications" with row_type = 'total'
+
+  Bug fix: in the run summary's to_review, a clarification's own question field
+  overwrote the evaluation question. The review details now sit under their own
+  review key.
+
+  Limits of the name rules:
+  - Words can mislead: the word lists are judgement calls. total counts as a
+    count word, so a column named total_loan_amount holding a sum would be read
+    as a count and fail even though nothing about it is a count.
+  - Pivoted results still fail: a result with one row and a column per reason
+    won't match.
+
+  The README.md scoring section describes the new rules. Nothing is committed
+  yet.

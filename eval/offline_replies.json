@@ -1,0 +1,222 @@
+{
+  "q01": {
+    "reply": {
+      "kind": "sql",
+      "sql": "SELECT count(*) AS n FROM applications",
+      "population": {
+        "scope": "all",
+        "action_taken": []
+      },
+      "assumptions": [],
+      "explanation": "Counts every source record."
+    }
+  },
+  "q02": {
+    "reply": {
+      "kind": "sql",
+      "sql": "SELECT count(*) AS los_angeles_records FROM applications WHERE county_code = '06037'",
+      "population": {
+        "scope": "all",
+        "action_taken": []
+      },
+      "assumptions": [],
+      "explanation": "Counts all records in Los Angeles County."
+    }
+  },
+  "q03": {
+    "reply": {
+      "kind": "sql",
+      "sql": "SELECT 'Santa Barbara' AS county, count(*) AS records FROM applications WHERE county_code = '06083'",
+      "population": {
+        "scope": "all",
+        "action_taken": []
+      },
+      "assumptions": [],
+      "explanation": "Counts all records in Santa Barbara County."
+    }
+  },
+  "q04": {
+    "reply": {
+      "kind": "sql",
+      "sql": "SELECT count(*) AS applications FROM applications WHERE action_taken IN (1, 2, 3, 4, 5)",
+      "population": {
+        "scope": "codes",
+        "action_taken": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ]
+      },
+      "assumptions": [],
+      "explanation": "Counts applications, excluding purchased loans and preapproval requests."
+    }
+  },
+  "q05": {
+    "reply": {
+      "kind": "sql",
+      "sql": "SELECT a.county_code, count(*) AS originated_loans\nFROM applications AS a\nWHERE a.action_taken = 1\nGROUP BY a.county_code\nORDER BY a.county_code",
+      "population": {
+        "scope": "codes",
+        "action_taken": [
+          1
+        ]
+      },
+      "assumptions": [],
+      "explanation": "Counts originated loans in each county."
+    }
+  },
+  "q06": {
+    "reply": {
+      "kind": "sql",
+      "sql": "SELECT count(*) AS purchased FROM applications WHERE action_taken = 6",
+      "population": {
+        "scope": "codes",
+        "action_taken": [
+          6
+        ]
+      },
+      "assumptions": [],
+      "explanation": "Counts purchased-loan records."
+    }
+  },
+  "q07": {
+    "reply": {
+      "kind": "sql",
+      "sql": "SELECT count(*) AS n, median(a.loan_amount) AS med, avg(a.loan_amount) AS avg_amount, l.label AS program\nFROM applications AS a\nJOIN loan_type_labels AS l ON l.code = a.loan_type\nWHERE a.action_taken = 1\nGROUP BY l.label",
+      "population": {
+        "scope": "codes",
+        "action_taken": [
+          1
+        ]
+      },
+      "assumptions": [
+        "Originated loans only (default)."
+      ],
+      "explanation": "Mean, median and count of originated loan amounts by loan type."
+    }
+  },
+  "q08": {
+    "reply": {
+      "kind": "sql",
+      "sql": "SELECT avg(loan_amount) AS mean_loan_amount, median(loan_amount) AS median_loan_amount, count(*) AS record_count\nFROM applications\nWHERE action_taken = 1 AND county_code = '06083' AND loan_type = 2",
+      "population": {
+        "scope": "codes",
+        "action_taken": [
+          1
+        ]
+      },
+      "assumptions": [],
+      "explanation": "Mean, median and count of originated FHA loan amounts in Santa Barbara County."
+    }
+  },
+  "q09": {
+    "reply": {
+      "kind": "sql",
+      "sql": "SELECT a.loan_type AS code, l.label AS loan_type, avg(a.loan_amount) AS mean_loan_amount,\n       median(a.loan_amount) AS median_loan_amount, count(*) AS record_count\nFROM applications AS a\nJOIN loan_type_labels AS l ON l.code = a.loan_type\nGROUP BY a.loan_type, l.label\nORDER BY a.loan_type",
+      "population": {
+        "scope": "all",
+        "action_taken": []
+      },
+      "assumptions": [],
+      "explanation": "Mean, median and count of loan amounts by loan type across all records."
+    }
+  },
+  "q10": {
+    "reply": {
+      "kind": "sql",
+      "sql": "SELECT 1 AS part, 'reason' AS row_type, l.label, count(DISTINCT d.row_id) AS record_count, d.reason_code AS code\nFROM denial_reasons AS d\nJOIN applications AS a ON a.row_id = d.row_id\nJOIN denial_reason_labels AS l ON l.code = d.reason_code\nWHERE a.action_taken = 3\nGROUP BY d.reason_code, l.label\nUNION ALL\nSELECT 2, 'no_reason_status', 'exempt', count(*), NULL FROM applications AS a\nWHERE a.action_taken = 3 AND a.denial_reason_status = 'exempt'\nUNION ALL\nSELECT 2, 'no_reason_status', 'not_applicable', count(*), NULL FROM applications AS a\nWHERE a.action_taken = 3 AND a.denial_reason_status = 'not_applicable'\nUNION ALL\nSELECT 2, 'no_reason_status', 'blank', count(*), NULL FROM applications AS a\nWHERE a.action_taken = 3 AND a.denial_reason_status = 'blank'\nUNION ALL\nSELECT 3, 'total', 'All records in the population', count(*), NULL FROM applications AS a\nWHERE a.action_taken = 3\nORDER BY part, record_count DESC, code",
+      "population": {
+        "scope": "codes",
+        "action_taken": [
+          3
+        ]
+      },
+      "assumptions": [],
+      "explanation": "Distinct denied records citing each reason, with reporting statuses and the total."
+    }
+  },
+  "q11": {
+    "reply": {
+      "kind": "sql",
+      "sql": "SELECT 1 AS part, 'reason' AS row_type, l.label, count(DISTINCT d.row_id) AS record_count, d.reason_code AS code\nFROM denial_reasons AS d\nJOIN applications AS a ON a.row_id = d.row_id\nJOIN denial_reason_labels AS l ON l.code = d.reason_code\nWHERE a.action_taken = 3 AND a.county_code = '06083'\nGROUP BY d.reason_code, l.label\nUNION ALL\nSELECT 2, 'no_reason_status', 'exempt', count(*), NULL FROM applications AS a\nWHERE a.action_taken = 3 AND a.county_code = '06083' AND a.denial_reason_status = 'exempt'\nUNION ALL\nSELECT 2, 'no_reason_status', 'not_applicable', count(*), NULL FROM applications AS a\nWHERE a.action_taken = 3 AND a.county_code = '06083' AND a.denial_reason_status = 'not_applicable'\nUNION ALL\nSELECT 2, 'no_reason_status', 'blank', count(*), NULL FROM applications AS a\nWHERE a.action_taken = 3 AND a.county_code = '06083' AND a.denial_reason_status = 'blank'\nUNION ALL\nSELECT 3, 'total', 'All records in the population', count(*), NULL FROM applications AS a\nWHERE a.action_taken = 3 AND a.county_code = '06083'\nORDER BY part, record_count DESC, code",
+      "population": {
+        "scope": "codes",
+        "action_taken": [
+          3
+        ]
+      },
+      "assumptions": [],
+      "explanation": "Denial reasons, reporting statuses and total for Santa Barbara County."
+    }
+  },
+  "q12": {
+    "reply": {
+      "kind": "sql",
+      "sql": "SELECT 1 AS part, 'reason' AS row_type, l.label, count(DISTINCT d.row_id) AS record_count, d.reason_code AS code\nFROM denial_reasons AS d\nJOIN applications AS a ON a.row_id = d.row_id\nJOIN denial_reason_labels AS l ON l.code = d.reason_code\nWHERE a.action_taken IN (3, 7)\nGROUP BY d.reason_code, l.label\nUNION ALL\nSELECT 2, 'no_reason_status', 'exempt', count(*), NULL FROM applications AS a\nWHERE a.action_taken IN (3, 7) AND a.denial_reason_status = 'exempt'\nUNION ALL\nSELECT 2, 'no_reason_status', 'not_applicable', count(*), NULL FROM applications AS a\nWHERE a.action_taken IN (3, 7) AND a.denial_reason_status = 'not_applicable'\nUNION ALL\nSELECT 2, 'no_reason_status', 'blank', count(*), NULL FROM applications AS a\nWHERE a.action_taken IN (3, 7) AND a.denial_reason_status = 'blank'\nUNION ALL\nSELECT 3, 'total', 'All records in the population', count(*), NULL FROM applications AS a\nWHERE a.action_taken IN (3, 7)\nORDER BY part, record_count DESC, code",
+      "population": {
+        "scope": "codes",
+        "action_taken": [
+          3,
+          7
+        ]
+      },
+      "assumptions": [],
+      "explanation": "Denial reasons including denied preapprovals."
+    }
+  },
+  "q13": {
+    "reply": {
+      "kind": "sql",
+      "sql": "SELECT count(*) AS loans\nFROM applications\nWHERE action_taken = 1 AND loan_type = 4 AND loan_amount > 1000000000",
+      "population": {
+        "scope": "codes",
+        "action_taken": [
+          1
+        ]
+      },
+      "assumptions": [],
+      "explanation": "Counts originated USDA loans over $1 billion."
+    }
+  },
+  "q14": {
+    "reply": {
+      "kind": "clarification",
+      "question": "Which measure should decide which county performed better?",
+      "options": [
+        "More originated loans",
+        "Higher median loan amount",
+        "Fewer denials"
+      ]
+    }
+  },
+  "q15": {
+    "reply": {
+      "kind": "refusal",
+      "reason": "unknown_field",
+      "message": "Credit scores are not in the available data, so I can't compute an average."
+    }
+  },
+  "q16": {
+    "reply": {
+      "kind": "refusal",
+      "reason": "outside_coverage",
+      "message": "The data covers 2024 only, so I can't count applications for 2023."
+    }
+  },
+  "q17": {
+    "reply": {
+      "kind": "refusal",
+      "reason": "outside_coverage",
+      "message": "The data covers only Los Angeles and Santa Barbara counties, not Orange County."
+    }
+  },
+  "q18": {
+    "reply": {
+      "kind": "refusal",
+      "reason": "unsupported_calculation",
+      "message": "Percentages are not supported in this version; I can give denial reason counts instead."
+    }
+  }
+}

@@ -147,6 +147,27 @@ Recomputes the numerical expected answers (q01–q13 in `eval/questions.json`) f
 
 `--write` replaces only the q01–q13 entries with the computed values. The clarification and refusal entries (q14–q18) are not computed and are left as they are.
 
+## Run the evaluation
+
+```bash
+# offline: scripted replies, no API key, no API calls
+.venv/bin/python eval/run_eval.py --replies eval/offline_replies.json
+
+# live: one charged API call per question (18 in total)
+.venv/bin/python eval/run_eval.py --live
+```
+
+Each question in `eval/questions.json` goes through the same pipeline as the app and is scored against `eval/expected_results.json`. One of `--replies` or `--live` is required. Use `--only q01,q10` to run some questions, and `--out DIR` to change where runs are saved (default `data/eval_runs/`).
+
+- **Answered questions** pass when the status matches, the declared and the verified populations both equal the question's population, the result is not truncated, and the expected numbers are in the columns that represent them.
+  - **Mapping columns to metrics.** Each metric (count, mean, median) is mapped to one column for the whole result, wherever that column sits. A numeric column whose name clearly names one metric is used for it: `avg_amount` is the mean, `med` the median, `n` or `originated_loans` the count. Columns named like codes or sort helpers (`code`, `part`, `sort_order`) are never metrics. A metric that no column names may use the only unnamed numeric column left.
+  - **Guessed mappings.** Any other mapping is guessed from the values. If a guess fits, the question is marked `review`, and the summary lists the guessed columns so a person can confirm them from the SQL. When a metric's column is clear, a matching value in some other column never counts, so swapped means and medians, or a wrong count next to a helper column holding the right number, fail.
+  - **Matching rows.** Each expected count, group, denial reason, reporting status and total must match one row, and no row may be left over. Means only have to be within `mean_tolerance_dollars`; everything else must be exact.
+  - **Denial results.** When there is a `row_type` column, it decides which kind of item a row can be, and a row with `row_type` `'total'` is the total whatever its label says. Denial reasons must be in the expected order.
+- **Clarifications and refusals** are marked `review` when the status matches and no SQL was produced, because the wording needs a person to read it. The wording and what to check are listed in the run summary.
+
+Each run gets a folder holding `records.jsonl` and `summary.json`. `records.jsonl` has one line per question: the score, the SQL, the raw reply, the prompt version, latency, token usage, errors and the result rows. `summary.json` has the verdicts, the items to review, token and latency totals, the model, the prompt version, the git commit and hashes of the input files. The command exits with status 1 if any question fails.
+
 ## Run the tests
 
 Run the full suite from the repository root:
@@ -171,6 +192,7 @@ The whole suite runs offline: it uses a fake model, needs no API key and makes n
 | `tests/test_pipeline.py` | the pipeline end to end with a fake model, checked against the reference values |
 | `tests/test_answer_text.py` | summaries written from result rows |
 | `tests/test_frontend_serving.py` | serving the built UI: `/`, assets, API routes and 405s alongside it, JSON 404 for unknown `/api/` paths, and API-only startup without a build (uses a stand-in build, so it does not need `npm run build`) |
+| `tests/test_eval_runner.py` | the evaluation runner: the scripted offline run passes and saves every outcome; wrong populations, values, order, missing or extra rows, SQL for unanswerable questions and model errors are caught |
 | `tests/test_api.py` | the HTTP API: response for each status, input validation, the concurrency limit (503, slots freed after errors), JSON-safe numbers, and the startup wiring in `scripts/serve.py` |
 
 See `docs/sql-guard.md` for what the guard enforces and the limits of its resource controls.

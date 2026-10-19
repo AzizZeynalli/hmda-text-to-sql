@@ -1240,3 +1240,513 @@
 
   Your decisions.md says FastAPI will serve the built frontend; that isn't wired
   up yet.
+
+❯ review static frontend serving change in backend/api.py. add focused offline
+  tests for /, assets, existing API routes, unknown API paths. also tests for
+  the missing frontend build
+
+  update readme with info about this build and single server startup steps. run
+  relevant tests, don't do any model call
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I spotted a duplicated unreachable frontend_dist block, misplaced imports, and
+  a hardcoded path tests can't redirect. Now I'll check the rest of serve.py
+  and the test helpers.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I'll make the dist directory path a parameter in create_app (disabled by
+  default) rather than always reading the repo's real frontend/dist, since that
+  caused tests to behave inconsistently depending on whether npm run build had
+  been run—then pass the path explicitly from serve.py.
+
+⏺ Bash(python3 - <<'EOF'
+      p='backend/api.py'; s=open(p).read()…)
+  ⎿  Updated backend/api.py (+29 -27)
+      12  parallel API spend and parallel DuckDB queries, which share one
+           database instance's memory and
+      13  thread settings. A request over the limit is rejected at once r
+          ather than queued.
+      14  
+      15 -Startup wiring (database, prompt, live model, request log) is i
+         -n scripts/serve.py.                                            
+      15 +When given a built frontend directory (frontend/dist), the app 
+         +also serves it at /, so one                                    
+      16 +server handles both the UI and the API. Unknown /api/... paths 
+         +get a JSON 404 rather than falling                             
+      17 +through to the static files.                                   
+      18 +                                                               
+      19 +Startup wiring (database, prompt, live model, request log, fron
+         +tend directory) is in                                          
+      20 +scripts/serve.py.                                              
+      21  """
+      17 -from pathlib import Path                                       
+      18 -from fastapi.staticfiles import StaticFiles                    
+      22  import math
+      23  import threading
+      24  from decimal import Decimal
+      25 +from pathlib import Path                                       
+      26  from typing import Annotated
+      27  
+      28  from fastapi import FastAPI, HTTPException
+      29 +from fastapi.staticfiles import StaticFiles                    
+      30  from pydantic import BaseModel, StringConstraints
+      31  
+      32  from pipeline import answer_question
+     ...
+      130      )
+      131  
+      132  
+      133 +def has_frontend_build(frontend_dir):                         
+      134 +    return (Path(frontend_dir) / "index.html").is_file()      
+      135 +                                                              
+      136 +                                                              
+      137 +def _serve_frontend(app, frontend_dir):                       
+      138 +    if not has_frontend_build(frontend_dir):                  
+      139 +        raise ValueError(f"no frontend build at {frontend_dir}
+          +; run npm run build in frontend/")                            
+      140 +                                                              
+      141 +    # Registered after the real API routes, so only unknown /a
+          +pi/... paths reach it.                                        
+      142 +    @app.api_route("/api/{path:path}", methods=["GET", "POST",
+          + "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],                
+      143 +                   include_in_schema=False)                   
+      144 +    def unknown_api(path: str):                               
+      145 +        raise HTTPException(status_code=404, detail="Not found
+          +")                                                            
+     … 41 more lines (ctrl+o to expand)
+
+⏺ Now serve.py: serve the build when it exists, otherwise start API-only and say
+  so.
+
+⏺ Bash(python3 - <<'EOF'
+      p='scripts/serve.py'; s=open(p).read()…)
+  ⎿  Updated scripts/serve.py (+19 -4)
+       6  the Anthropic model (key from .env) and the request log in data
+          /logs/requests.jsonl. Startup
+       7  fails, before any request is accepted, if the database or the A
+          PI key is missing.
+       8  
+       9 +If the frontend has been built (frontend/dist, from npm run bui
+         +ld in frontend/), the same server                              
+      10 +serves the UI at /. Without a build it starts API-only and says
+         + so; the Vite dev server can then                              
+      11 +be used for the UI. The build is checked at startup, so restart
+         + after rebuilding into a fresh dist.                           
+      12 +                                                               
+      13  The concurrency limit defaults to HMDA_MAX_CONCURRENT_REQUESTS,
+           or 2 when that is not set.
+      14  The server listens on 127.0.0.1 by default: anyone who can reac
+          h it can spend the API key.
+      15  """
+     ...
+      21  ROOT = Path(__file__).resolve().parent.parent
+      22  sys.path.insert(0, str(ROOT / "backend"))
+      23  
+      20 -from api import DEFAULT_MAX_CONCURRENT_REQUESTS, create_app  # 
+         -noqa: E402                                                     
+      24 +from api import DEFAULT_MAX_CONCURRENT_REQUESTS, create_app, ha
+         +s_frontend_build  # noqa: E402                                 
+      25  from model_client import AnthropicModel, ModelError  # noqa: E4
+          02
+      26  from prompt import build_prompt_context  # noqa: E402
+      27  from request_log import JsonlRecorder  # noqa: E402
+      28  from sql_guard import GuardError, SqlGuard  # noqa: E402
+      29  
+      30  DB_PATH = ROOT / "data" / "hmda.duckdb"
+      31 +FRONTEND_DIR = ROOT / "frontend" / "dist"                      
+      32  LIMIT_ENV = "HMDA_MAX_CONCURRENT_REQUESTS"
+      33  
+      34  
+     ...
+      49      return limit
+      50  
+      51  
+      47 -def build_app(max_concurrent_requests, *, db_path=DB_PATH, mode
+         -l=None, recorder=None):                                        
+      48 -    """The app with its dependencies. model and recorder defaul
+         -t to the live model and JSONL log."""                          
+      52 +def build_app(max_concurrent_requests, *, db_path=DB_PATH, mode
+         +l=None, recorder=None,                                         
+      53 +              frontend_dir=FRONTEND_DIR):                      
+      54 +    """The app with its dependencies. model and recorder defaul
+         +t to the live model and JSONL log.                             
+      55 +                                                               
+      56 +    The frontend is served only if frontend_dir holds a build; 
+         +otherwise the app is API-only.                                 
+      57 +    """                                                        
+      58      if not Path(db_path).is_file():
+      59          raise StartupError(f"no database at {db_path}; run scri
+          pts/build_db.py first")
+      60      try:
+     ...
+      69              raise StartupError(f"{error.category}: {error.messa
+          ge}")
+     … 19 more lines (ctrl+o to expand)
+
+⏺ Fixing one inaccurate sentence I just wrote: StaticFiles reads from disk on
+  each request, so a rebuild is picked up live. A restart is only needed if
+  there was no build when the server started.
+
+⏺ Bash(python3 - <<'EOF'
+      p='scripts/serve.py'; s=open(p).read()…)
+  ⎿  Updated scripts/serve.py (+2 -1)
+       8  
+       9  If the frontend has been built (frontend/dist, from npm run bui
+          ld in frontend/), the same server
+      10  serves the UI at /. Without a build it starts API-only and says
+           so; the Vite dev server can then
+      11 -be used for the UI. The build is checked at startup, so restart
+         - after rebuilding into a fresh dist.                           
+      11 +be used for the UI. Whether a build exists is checked once at s
+         +tartup: after the first build,                                 
+      12 +restart the server; later rebuilds are picked up without a rest
+         +art.                                                           
+      13  
+      14  The concurrency limit defaults to HMDA_MAX_CONCURRENT_REQUESTS,
+           or 2 when that is not set.
+      15  The server listens on 127.0.0.1 by default: anyone who can reac
+          h it can spend the API key.
+
+⏺ Now the tests, in a separate file so the existing API tests stay as they are:
+
+⏺ Write(tests/test_frontend_serving.py)
+  ⎿  Wrote 162 lines to tests/test_frontend_serving.py
+       1 """Tests for serving the built frontend from the API server (bac
+         kend/api.py, scripts/serve.py).
+       3 Offline with FakeModel (no API key, no API calls). Each test bui
+         lds a small stand-in for
+       4 frontend/dist in tmp_path, so the results never depend on whethe
+       5 Need data/hmda.duckdb (scripts/build_db.py).
+       6 """
+       7 from pathlib import Path
+       9 import pytest
+      10 from fastapi.testclient import TestClient
+     … +180 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ My made-up refusal reason probably isn't a valid one. Copying the shape the
+  existing tests use:
+
+⏺ Bash(sed -i '' 's/"reason": "unsupported_field",/"reason":
+      "outside_coverage",/' tests/test_frontend_serving.py && .venv/bin/python
+      -m pytest tests/test_frontend_ser…)
+  ⎿  Updated tests/test_frontend_serving.py (+1 -1)
+      21  pytestmark = pytest.mark.skipif(not DB_PATH.exists(), reason="r
+          un scripts/build_db.py first")
+      22  
+      23  QUESTION = "Is there data on credit scores?"
+      24 -REFUSAL = {"reply": {"kind": "refusal", "reason": "unsupported_
+         -field",                                                        
+      24 +REFUSAL = {"reply": {"kind": "refusal", "reason": "outside_cove
+         +rage",                                                         
+      25                       "message": "The data has no credit scores.
+          "}}
+      26  INDEX_HTML = '<!doctype html><html><body><div id="root"></div><
+          script src="/assets/app.js"></script></body></html>'
+      27  APP_JS = "console.log('hmda')"
+
+⏺ Swapping my _NullRecorder for the existing MemoryRecorder, and checking one
+  behaviour change: what GET /api/ask returns now that the catch-all exists.
+
+⏺ Bash(python3 - <<'EOF'
+      p='tests/test_frontend_serving.py'; s=open(p).read()…)
+  ⎿  Updated tests/test_frontend_serving.py (+3 -6)
+      13  from api import create_app
+      14  from model_client import FakeModel
+      15  from prompt import build_prompt_context
+      16 +from request_log import MemoryRecorder                         
+      17  from sql_guard import SqlGuard
+      18  
+      19  ROOT = Path(__file__).resolve().parent.parent
+     ...
+      133  def test_serve_starts_api_only_when_the_build_is_missing(tmp_p
+           ath):
+      134      model = FakeModel({QUESTION: REFUSAL})
+      135      client = TestClient(serve.build_app(1, model=model, fronte
+           nd_dir=tmp_path / "dist",
+      135 -                                        recorder=_NullRecorder
+          -()))                                                          
+      136 +                                        recorder=MemoryRecorde
+          +r()))                                                         
+      137      assert client.get("/").status_code == 404
+      138      assert client.get("/api/health").status_code == 200
+      139      assert client.post("/api/ask", json={"question": QUESTION}
+           ).json()["status"] == "refused"
+     ...
+      141  
+      142  def test_serve_serves_the_build_when_present(dist):
+      143      client = TestClient(serve.build_app(1, model=FakeModel({})
+           , frontend_dir=dist,
+      143 -                                        recorder=_NullRecorder
+          -()))                                                          
+      144 +                                        recorder=MemoryRecorde
+          +r()))                                                         
+      145      assert client.get("/").text == INDEX_HTML
+      146      assert client.get("/assets/app.js").text == APP_JS
+      147  
+     ...
+      157      assert "No frontend build" in capsys.readouterr().out
+      158      assert started  # the API still starts
+      159  
+      159 -                                                              
+      160 -class _NullRecorder:                                          
+      161 -    def record(self, entry):                                  
+      162 -        pass                                                  
+
+⏺ Confirmed the regression: with the frontend mounted, the catch-all intercepts
+  /api/ask before Starlette can flag the method mismatch, so it returns 404
+  instead of 405. I'll fix this to restore the proper 405 response for known API
+  paths.
+
+⏺ Bash(cd /Users/azizzeynalli/hmda-text-to-sql && python3 - <<'EOF'
+      p='backend/api.py'; s=open(p).read()…)
+  ⎿  Updated backend/api.py (+10 -1)
+      26  from typing import Annotated
+      27  
+      28  from fastapi import FastAPI, HTTPException
+      29 +from fastapi.routing import APIRoute                           
+      30  from fastapi.staticfiles import StaticFiles
+      31  from pydantic import BaseModel, StringConstraints
+      32  
+     ...
+      139      if not has_frontend_build(frontend_dir):
+      140          raise ValueError(f"no frontend build at {frontend_dir}
+           ; run npm run build in frontend/")
+      141  
+      141 -    # Registered after the real API routes, so only unknown /a
+          -pi/... paths reach it.                                        
+      142 +    # Registered after the real API routes, so it only sees re
+          +quests they did not take: unknown                             
+      143 +    # /api/... paths (404), and known paths with the wrong met
+          +hod. Those would otherwise become                             
+      144 +    # 404 too, because this route matches them fully; they kee
+          +p their 405 and Allow header.                                 
+      145 +    allowed = {route.path: route.methods for route in app.rout
+          +es if isinstance(route, APIRoute)}                            
+      146 +                                                              
+      147      @app.api_route("/api/{path:path}", methods=["GET", "POST",
+            "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
+      148                     include_in_schema=False)
+      149      def unknown_api(path: str):
+      150 +        methods = allowed.get(f"/api/{path}")                 
+      151 +        if methods:                                           
+      152 +            raise HTTPException(status_code=405, detail="Metho
+          +d Not Allowed",                                               
+      153 +                                headers={"Allow": ", ".join(so
+          +rted(methods))})                                              
+      154          raise HTTPException(status_code=404, detail="Not found
+           ")
+      155  
+      156      app.mount("/", StaticFiles(directory=frontend_dir, html=Tr
+           ue), name="frontend")
+  ⎿  Updated tests/test_frontend_serving.py (+13 -0)
+      111      assert model.calls == []
+      112  
+      113  
+      114 +@pytest.mark.parametrize("method, path, allow", [             
+      115 +    ("GET", "/api/ask", "POST"),                              
+      116 +    ("POST", "/api/health", "GET"),                           
+      117 +])                                                            
+      118 +def test_wrong_method_on_an_api_route_is_still_405(guard, cont
+          +ext, dist, method, path, allow):                              
+      119 +    model = FakeModel({})                                     
+      120 +    without = client_for(guard, context, model).request(method
+          +, path)                                                       
+      121 +    response = client_for(guard, context, model, dist).request
+          +(method, path)                                                
+      122 +    assert response.status_code == without.status_code == 405 
+      123 +    assert response.headers["allow"] == without.headers["allow
+          +"] == allow                                                   
+      124 +    assert model.calls == []                                  
+      125 +                                                              
+      126 +                                                              
+      127  def test_unknown_api_catch_all_is_not_in_the_api_docs(guard, c
+           ontext, dist):
+      128      paths = client_for(guard, context, FakeModel({}), dist).ge
+           t("/openapi.json").json()["paths"]
+      129      assert set(paths) == {"/api/health", "/api/ask"}
+
+⏺ Now the README. Let me look at the current sections I'll change:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Bash(python3 - <<'EOF'
+      p='README.md'; s=open(p).read()…)
+  ⎿  Updated README.md (+19 -6)
+      17  
+      18  Will be implemented:
+      19  - Plain-language answers for other result types, and user-facin
+          g caveats
+      20 -- React interface: question form, summary, results table, SQL p
+         -anel and every response status (in progress; FastAPI does not s
+         -erve the built frontend yet)                                   
+      20 +- React interface (question form, summary, results table, SQL p
+         +anel, every response status), served by the API server once bui
+         +lt, with offline UI tests                                      
+      21  - Broader question evaluation
+      22  
+      23  
+     ...
+      56  
+      57  Live questions require an Anthropic API key and incur API charg
+          es.
+      58  
+      59 -## Start the API server                                        
+      59 +## Run the app (single server)                                 
+      60  
+      61 -Requires the database and `.env` (see above). The server will n
+         -ot start without them.                                         
+      61 +One server, `scripts/serve.py`, serves both the API under `/api
+         +` and the built React UI at `/`. It requires the database and `
+         +.env` (see above) and will not start without them. Building the
+         + UI needs Node 22.12 or newer.                                 
+      62  
+      63  ```bash
+      64 +# once, and again after frontend changes                       
+      65 +cd frontend                                                    
+      66 +npm install                                                    
+      67 +npm run build        # writes frontend/dist                    
+      68 +cd ..                                                          
+      69 +                                                               
+      70  .venv/bin/python scripts/serve.py
+      71  ```
+      72  
+      67 -It listens on `http://127.0.0.1:8000` (change with `--host` and
+         - `--port`). Keep it on localhost: anyone who can reach the serv
+         -er can spend your API key.                                     
+      73 +Open `http://127.0.0.1:8000` (change with `--host` and `--port`
+         +). Keep it on localhost: anyone who can reach the server can sp
+         +end your API key. Each question asked in the UI is one live, ch
+         +arged API call.                                                
+      74 +                                                               
+      75 +About the build:                                               
+      76 +- `frontend/dist` is not committed; build it locally as above. 
+      77 +- If there is no build, the server still starts but serves only
+         + the API, and prints `No frontend build at ...`. `/` then retur
+         +ns 404.                                                        
+      78 +- The server checks for the build once, at startup. After the f
+         +irst build, restart the server; later rebuilds are picked up wi
+         +thout a restart (reload the page).                             
+      79 +- Unknown paths under `/api/` return a JSON 404 and are never a
+         +nswered with the UI page.                                      
+      80  
+      81  Check that it is up, without a model call:
+      82  
+     ...
+      104  
+      105  The flag takes precedence over the environment variable. See `
+           docs/decisions.md` for why.
+     … 16 more lines (ctrl+o to expand)
+
+⏺ Moving the React line from "Will be implemented" into "Implemented", then
+  running the backend suite and the frontend checks:
+
+⏺ Bash(python3 - <<'EOF'
+      p='README.md'; s=open(p).read()…)
+  ⎿  Updated README.md (+1 -1)
+      14  - plain-language answers for loan amounts by loan type and for 
+          denial reasons, written by code from the result rows (`backend/
+          answer_text.py`)
+      15  
+      16  - FastAPI backend (`POST /api/ask`, `GET /api/health`) with a c
+          onfigurable concurrency limit, and offline API tests with a fak
+          e model
+      17 +- React interface (question form, summary, results table, SQL p
+         +anel, every response status), served by the API server once bui
+         +lt, with offline UI tests                                      
+      18  
+      19  Will be implemented:
+      20  - Plain-language answers for other result types, and user-facin
+          g caveats
+      20 -- React interface (question form, summary, results table, SQL p
+         -anel, every response status), served by the API server once bui
+         -lt, with offline UI tests                                      
+      21  - Broader question evaluation
+      22  
+      23  
+  ⎿  (timeout 10m)
+
+⏺ All green. As a final check I'll start the real server against the real build
+  and request only /, one asset, /api/health and an unknown API path. None of
+  these makes a model call.
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The API server now serves the built React app at / as well as the API under
+  /api, so the whole app runs from one server. All tests pass, and no model
+  calls were made.
+
+  Problems in your backend/api.py change, now fixed
+
+  1. Dead, duplicated code. The first frontend_dist = … block was indented
+     inside ask() after its return, so it could never run. I removed it.
+  2. The build path was hardcoded inside create_app. The existing API tests
+     would have behaved differently depending on whether someone had run npm run
+     build, and the missing-build case couldn't be tested. create_app now takes
+     frontend_dir=None, so it serves only the API unless told otherwise.
+     serve.py (scripts/serve.py) passes frontend/dist only when it contains
+     index.html.
+  3. Wrong methods on real routes returned 404. With the catch-all route in
+     place, GET /api/ask returned 404 instead of 405, because the catch-all
+     matched the path first. It now returns 405 with the right Allow header for
+     known API paths, and 404 for everything else.
+  4. A missing build was silent. Nothing told you the UI wasn't being served.
+     serve.py now still starts but prints No frontend build at …: serving the
+     API only. Separately, calling create_app directly with a folder that has no
+     index.html raises an error.
+  5. Smaller issues. The new imports sat above the standard-library ones, and
+     the module docstring didn't mention static serving.
+
+  The design was sound otherwise: the catch-all is registered after the real API
+  routes, and StaticFiles(html=True) returns a 404 for a missing asset rather
+  than the page.
+
+  Tests
+
+  The new tests are in tests/test_frontend_serving.py, 18 in total. Each one
+  builds a small stand-in for frontend/dist in a temporary folder, so none
+  depend on a real build. They cover:
+  - The page: / returns index.html as HTML.
+  - Assets: .js and .css files come back with the right content type, and a
+    missing asset is a 404 rather than the page.
+  - Existing API routes: health, ask (fake model), the 422 for an empty question
+    and /openapi.json all still work. The API docs list only the two real
+    routes.
+  - Unknown API paths: five method and path combinations get a JSON 404 and
+    never reach the model.
+  - Wrong methods: GET /api/ask and POST /api/health return the same 405 and
+    Allow header as when no UI is served.
+  - Missing build:
+    - without a build folder, / is a 404 while the API works;
+    - create_app rejects a folder without index.html;
+    - serve.build_app serves only the API when the build is missing and serves
+      the UI when it's present;
+    - serve.main() prints the warning and still starts.
+
+  Results
+
+  - Backend suite: 302 passed.
+  - Frontend: 15 tests passed, lint is clean and the build succeeds.
+  - Real server: I started scripts/serve.py against the actual build and
+    requested only routes that don't call the model. / and the JS bundle
+    returned 200, /api/health returned 200, /api/nope returned a JSON 404 and
+    GET /api/ask returned 405. Starting the server loads your .env key but makes
+    no API call.
+
+  README
+
+  - A new "Run the app (single server)" section replaces "Start the API server".
+    It covers the build-then-serve steps and these points about the build:
+    - dist isn't committed;
+    - without a build the server is API-only and prints a warning;
+    - after the first build, restart the server, but later rebuilds are picked
+      up without one;
+    - unknown /api/ paths get a JSON 404.
+  - The Vite section is now described as the live-reload option for working on
+    the UI.
+  - The new test file is in the tests table, and the React interface has moved
+    to "Implemented".
+
+  Nothing is committed.

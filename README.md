@@ -14,10 +14,10 @@ Implemented:
 - plain-language answers for loan amounts by loan type and for denial reasons, written by code from the result rows (`backend/answer_text.py`)
 
 - FastAPI backend (`POST /api/ask`, `GET /api/health`) with a configurable concurrency limit, and offline API tests with a fake model
+- React interface (question form, summary, results table, SQL panel, every response status), served by the API server once built, with offline UI tests
 
 Will be implemented:
 - Plain-language answers for other result types, and user-facing caveats
-- React interface: question form, summary, results table, SQL panel and every response status (in progress; FastAPI does not serve the built frontend yet)
 - Broader question evaluation
 
 
@@ -56,15 +56,27 @@ Then run:
 
 Live questions require an Anthropic API key and incur API charges.
 
-## Start the API server
+## Run the app (single server)
 
-Requires the database and `.env` (see above). The server will not start without them.
+One server, `scripts/serve.py`, serves both the API under `/api` and the built React UI at `/`. It requires the database and `.env` (see above) and will not start without them. Building the UI needs Node 22.12 or newer.
 
 ```bash
+# once, and again after frontend changes
+cd frontend
+npm install
+npm run build        # writes frontend/dist
+cd ..
+
 .venv/bin/python scripts/serve.py
 ```
 
-It listens on `http://127.0.0.1:8000` (change with `--host` and `--port`). Keep it on localhost: anyone who can reach the server can spend your API key.
+Open `http://127.0.0.1:8000` (change with `--host` and `--port`). Keep it on localhost: anyone who can reach the server can spend your API key. Each question asked in the UI is one live, charged API call.
+
+About the build:
+- `frontend/dist` is not committed; build it locally as above.
+- If there is no build, the server still starts but serves only the API, and prints `No frontend build at ...`. `/` then returns 404.
+- The server checks for the build once, at startup. After the first build, restart the server; later rebuilds are picked up without a restart (reload the page).
+- Unknown paths under `/api/` return a JSON 404 and are never answered with the UI page.
 
 Check that it is up, without a model call:
 
@@ -92,9 +104,9 @@ HMDA_MAX_CONCURRENT_REQUESTS=1 .venv/bin/python scripts/serve.py
 
 The flag takes precedence over the environment variable. See `docs/decisions.md` for why.
 
-## Run the frontend (development)
+## Run the frontend with live reload (development)
 
-Requires Node 22.12 or newer. Start the API server first (see above), then:
+For working on the UI, use the Vite dev server instead of a build. Start `scripts/serve.py` first (see above), then:
 
 ```bash
 cd frontend
@@ -144,6 +156,7 @@ The whole suite runs offline: it uses a fake model, needs no API key and makes n
 | `tests/test_prompt.py` | the system prompt and its schema descriptions |
 | `tests/test_pipeline.py` | the pipeline end to end with a fake model, checked against the reference values |
 | `tests/test_answer_text.py` | summaries written from result rows |
+| `tests/test_frontend_serving.py` | serving the built UI: `/`, assets, API routes and 405s alongside it, JSON 404 for unknown `/api/` paths, and API-only startup without a build (uses a stand-in build, so it does not need `npm run build`) |
 | `tests/test_api.py` | the HTTP API: response for each status, input validation, the concurrency limit (503, slots freed after errors), JSON-safe numbers, and the startup wiring in `scripts/serve.py` |
 
 See `docs/sql-guard.md` for what the guard enforces and the limits of its resource controls.

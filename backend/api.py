@@ -12,14 +12,22 @@ The concurrency limit counts whole requests (the model call and the query), so i
 parallel API spend and parallel DuckDB queries, which share one database instance's memory and
 thread settings. A request over the limit is rejected at once rather than queued.
 
-Startup wiring (database, prompt, live model, request log) is in scripts/serve.py.
+When given a built frontend directory (frontend/dist), the app also serves it at /, so one
+server handles both the UI and the API. Unknown /api/... paths get a JSON 404 rather than falling
+through to the static files.
+
+Startup wiring (database, prompt, live model, request log, frontend directory) is in
+scripts/serve.py.
 """
 import math
 import threading
 from decimal import Decimal
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import FastAPI, HTTPException
+from fastapi.routing import APIRoute
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, StringConstraints
 
 from pipeline import answer_question
@@ -123,8 +131,34 @@ def to_response(result):
     )
 
 
+def has_frontend_build(frontend_dir):
+    return (Path(frontend_dir) / "index.html").is_file()
+
+
+def _serve_frontend(app, frontend_dir):
+    if not has_frontend_build(frontend_dir):
+        raise ValueError(f"no frontend build at {frontend_dir}; run npm run build in frontend/")
+
+    # Registered after the real API routes, so it only sees requests they did not take: unknown
+    # /api/... paths (404), and known paths with the wrong method. Those would otherwise become
+    # 404 too, because this route matches them fully; they keep their 405 and Allow header.
+    allowed = {route.path: route.methods for route in app.routes if isinstance(route, APIRoute)}
+
+    @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
+                   include_in_schema=False)
+    def unknown_api(path: str):
+        methods = allowed.get(f"/api/{path}")
+        if methods:
+            raise HTTPException(status_code=405, detail="Method Not Allowed",
+                                headers={"Allow": ", ".join(sorted(methods))})
+        raise HTTPException(status_code=404, detail="Not found")
+
+    app.mount("/", StaticFiles(directory=frontend_dir, html=True), name="frontend")
+
+
 def create_app(*, guard, model, context, recorder=None,
-               max_concurrent_requests=DEFAULT_MAX_CONCURRENT_REQUESTS):
+               max_concurrent_requests=DEFAULT_MAX_CONCURRENT_REQUESTS, frontend_dir=None):
+    """The API app. With frontend_dir (a built frontend/dist), it also serves the UI at /."""
     if max_concurrent_requests < 1:
         raise ValueError("max_concurrent_requests must be at least 1")
     slots = threading.BoundedSemaphore(max_concurrent_requests)
@@ -153,5 +187,8 @@ def create_app(*, guard, model, context, recorder=None,
         finally:
             slots.release()
         return to_response(result)
+
+    if frontend_dir is not None:
+        _serve_frontend(app, Path(frontend_dir))
 
     return app

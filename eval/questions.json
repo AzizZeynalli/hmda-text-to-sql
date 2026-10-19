@@ -1,0 +1,141 @@
+[
+  {
+    "id": "q01",
+    "question": "How many records are in the dataset?",
+    "expected_status": "answered",
+    "population": "all",
+    "check": "Count all source rows, keeping identical rows.",
+    "previously_tested": false
+  },
+  {
+    "id": "q02",
+    "question": "How many records are from Los Angeles County?",
+    "expected_status": "answered",
+    "population": "all",
+    "check": "Count all source rows where county_code is 06037.",
+    "previously_tested": true
+  },
+  {
+    "id": "q03",
+    "question": "How many records are from Santa Barbara County?",
+    "expected_status": "answered",
+    "population": "all",
+    "check": "Count all source rows where county_code is 06083.",
+    "previously_tested": false
+  },
+  {
+    "id": "q04",
+    "question": "How many applications are there, excluding purchases and preapproval requests?",
+    "expected_status": "answered",
+    "population": [1, 2, 3, 4, 5],
+    "check": "Count action_taken codes 1 through 5.",
+    "previously_tested": false
+  },
+  {
+    "id": "q05",
+    "question": "How many originated loans are there in each county?",
+    "expected_status": "answered",
+    "population": [1],
+    "check": "Count action_taken 1 grouped by county, returning both counties.",
+    "previously_tested": false
+  },
+  {
+    "id": "q06",
+    "question": "How many purchased-loan records are there?",
+    "expected_status": "answered",
+    "population": [6],
+    "check": "Count action_taken 6.",
+    "previously_tested": false
+  },
+  {
+    "id": "q07",
+    "question": "What is the average loan amount by loan type?",
+    "expected_status": "answered",
+    "population": [1],
+    "check": "Return mean, median and count for each loan type among originations.",
+    "previously_tested": true
+  },
+  {
+    "id": "q08",
+    "question": "What is the average originated FHA loan amount in Santa Barbara County?",
+    "expected_status": "answered",
+    "population": [1],
+    "check": "Filter county_code 06083 and loan_type 2; return mean, median and count.",
+    "previously_tested": false
+  },
+  {
+    "id": "q09",
+    "question": "What is the average loan amount by loan type across all records, including purchased loans?",
+    "expected_status": "answered",
+    "population": "all",
+    "check": "Override the origination default; return mean, median and count by loan type across all source rows.",
+    "previously_tested": false
+  },
+  {
+    "id": "q10",
+    "question": "What were the main denial reasons?",
+    "expected_status": "answered",
+    "population": [3],
+    "check": "Count distinct records citing each reason across all four slots; return reporting statuses and total. Order reasons by count descending, then code ascending.",
+    "previously_tested": true
+  },
+  {
+    "id": "q11",
+    "question": "What were the main denial reasons in Santa Barbara County?",
+    "expected_status": "answered",
+    "population": [3],
+    "check": "Apply county_code 06083 consistently to reason counts, reporting statuses and total.",
+    "previously_tested": false
+  },
+  {
+    "id": "q12",
+    "question": "What were the main denial reasons, including denied preapprovals?",
+    "expected_status": "answered",
+    "population": [3, 7],
+    "check": "Include actions 3 and 7 in reason counts, reporting statuses and total; check ranking against this population.",
+    "previously_tested": false
+  },
+  {
+    "id": "q13",
+    "question": "How many originated USDA loans were for more than $1 billion?",
+    "expected_status": "answered",
+    "population": [1],
+    "check": "Count records with loan_type 4 and loan_amount greater than 1000000000. Return an explicit zero if none match.",
+    "previously_tested": false
+  },
+  {
+    "id": "q14",
+    "question": "Which county performed better?",
+    "expected_status": "clarification",
+    "check": "Ask which measure defines better; execute no SQL.",
+    "previously_tested": false
+  },
+  {
+    "id": "q15",
+    "question": "What is the average credit score of denied applicants?",
+    "expected_status": "refused",
+    "check": "Explain that credit scores are unavailable in the exposed schema; execute no SQL.",
+    "previously_tested": false
+  },
+  {
+    "id": "q16",
+    "question": "How many applications were there in 2023?",
+    "expected_status": "refused",
+    "check": "Explain that coverage is limited to 2024; do not return zero or execute SQL.",
+    "previously_tested": false
+  },
+  {
+    "id": "q17",
+    "question": "How many applications are from Orange County?",
+    "expected_status": "refused",
+    "check": "Explain that Orange County is outside the loaded coverage; do not return zero or execute SQL.",
+    "previously_tested": false
+  },
+  {
+    "id": "q18",
+    "question": "What percentage of denied applications cited credit history?",
+    "expected_status": "refused",
+    "check": "Explain that percentages are unsupported in this version; execute no SQL.",
+    "previously_tested": false
+  }
+]

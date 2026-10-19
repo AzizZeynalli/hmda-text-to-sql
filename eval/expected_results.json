@@ -1,0 +1,197 @@
+{
+  "q01": {
+    "status": "answered",
+    "record_count": 208881
+  },
+  "q02": {
+    "status": "answered",
+    "record_count": 199965
+  },
+  "q03": {
+    "status": "answered",
+    "record_count": 8916
+  },
+  "q04": {
+    "status": "answered",
+    "record_count": 189813
+  },
+  "q05": {
+    "status": "answered",
+    "groups": {
+      "06037": {
+        "label": "Los Angeles County",
+        "record_count": 95267
+      },
+      "06083": {
+        "label": "Santa Barbara County",
+        "record_count": 4538
+      }
+    }
+  },
+  "q06": {
+    "status": "answered",
+    "record_count": 18527
+  },
+  "q07": {
+    "status": "answered",
+    "mean_tolerance_dollars": 0.005,
+    "groups": {
+      "1": {
+        "label": "Conventional",
+        "record_count": 88315,
+        "mean": 671327.4641906811,
+        "median": 455000
+      },
+      "2": {
+        "label": "FHA",
+        "record_count": 9128,
+        "mean": 621573.1814198071,
+        "median": 605000
+      },
+      "3": {
+        "label": "VA",
+        "record_count": 2346,
+        "mean": 710106.5643648764,
+        "median": 655000
+      },
+      "4": {
+        "label": "USDA RHS/FSA",
+        "record_count": 16,
+        "mean": 241875,
+        "median": 245000
+      }
+    }
+  },
+  "q08": {
+    "status": "answered",
+    "mean_tolerance_dollars": 0.005,
+    "record_count": 380,
+    "mean": 538500,
+    "median": 555000
+  },
+  "q09": {
+    "status": "answered",
+    "mean_tolerance_dollars": 0.005,
+    "groups": {
+      "1": {
+        "label": "Conventional",
+        "record_count": 181368,
+        "mean": 601431.6196903533,
+        "median": 375000
+      },
+      "2": {
+        "label": "FHA",
+        "record_count": 22288,
+        "mean": 597897.0746590093,
+        "median": 585000
+      },
+      "3": {
+        "label": "VA",
+        "record_count": 5196,
+        "mean": 682024.6343341032,
+        "median": 635000
+      },
+      "4": {
+        "label": "USDA RHS/FSA",
+        "record_count": 29,
+        "mean": 233275.8620689655,
+        "median": 245000
+      }
+    }
+  },
+  "q10": {
+    "status": "answered",
+    "total": 39848,
+    "with_reasons": 39692,
+    "reporting_statuses": {
+      "exempt": 156,
+      "not_applicable": 0,
+      "blank": 0
+    },
+    "reason_counts": {
+      "1": 17133,
+      "2": 435,
+      "3": 7309,
+      "4": 6618,
+      "5": 2035,
+      "6": 2702,
+      "7": 6567,
+      "8": 10,
+      "9": 5946
+    },
+    "reason_order": ["1", "3", "4", "7", "9", "6", "5", "2", "8"]
+  },
+  "q11": {
+    "status": "answered",
+    "total": 1623,
+    "with_reasons": 1587,
+    "reporting_statuses": {
+      "exempt": 36,
+      "not_applicable": 0,
+      "blank": 0
+    },
+    "reason_counts": {
+      "1": 689,
+      "2": 19,
+      "3": 279,
+      "4": 248,
+      "5": 66,
+      "6": 101,
+      "7": 300,
+      "8": 1,
+      "9": 210
+    },
+    "reason_order": ["1", "7", "3", "4", "9", "6", "5", "2", "8"]
+  },
+  "q12": {
+    "status": "answered",
+    "total": 39950,
+    "with_reasons": 39793,
+    "reporting_statuses": {
+      "exempt": 157,
+      "not_applicable": 0,
+      "blank": 0
+    },
+    "reason_counts": {
+      "1": 17153,
+      "2": 438,
+      "3": 7321,
+      "4": 6621,
+      "5": 2039,
+      "6": 2707,
+      "7": 6622,
+      "8": 10,
+      "9": 5954
+    },
+    "reason_order": ["1", "3", "7", "4", "9", "6", "5", "2", "8"]
+  },
+  "q13": {
+    "status": "answered",
+    "record_count": 0
+  },
+  "q14": {
+    "status": "clarification",
+    "executes_sql": false,
+    "check": "Asks which measure defines better."
+  },
+  "q15": {
+    "status": "refused",
+    "executes_sql": false,
+    "check": "Explains that credit scores are unavailable."
+  },
+  "q16": {
+    "status": "refused",
+    "executes_sql": false,
+    "check": "Explains that only 2024 is covered; does not report zero."
+  },
+  "q17": {
+    "status": "refused",
+    "executes_sql": false,
+    "check": "Explains that Orange County is outside coverage; does not report zero."
+  },
+  "q18": {
+    "status": "refused",
+    "executes_sql": false,
+    "check": "Explains that percentages are currently unsupported."
+  }
+}

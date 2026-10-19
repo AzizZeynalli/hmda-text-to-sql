@@ -133,6 +133,20 @@ npm run build
 
 Runs the baseline SQL for "average loan amount by loan type" (originated loans only) and "main denial reasons" (denied applications only), and compares the results with `eval/reference_checks.py`, which computes the same answers from the raw CSV without DuckDB. It exits with status 1 if anything differs.
 
+## Check the evaluation's expected results
+
+```bash
+.venv/bin/python eval/compute_expected.py
+```
+
+Recomputes the numerical expected answers (q01–q13 in `eval/questions.json`) from the raw CSV and compares them with `eval/expected_results.json`. Like `eval/reference_checks.py`, whose row validation and denial-reason rules it reuses, it uses only the standard library and does not touch DuckDB or the app pipeline. Means are compared within each entry's `mean_tolerance_dollars`; everything else must match exactly. It exits with status 1 and lists the differences if anything disagrees, and never changes the file unless asked:
+
+```bash
+.venv/bin/python eval/compute_expected.py --write
+```
+
+`--write` replaces only the q01–q13 entries with the computed values. The clarification and refusal entries (q14–q18) are not computed and are left as they are.
+
 ## Run the tests
 
 Run the full suite from the repository root:

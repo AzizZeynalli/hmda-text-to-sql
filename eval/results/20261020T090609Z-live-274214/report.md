@@ -43,7 +43,7 @@ As a result, this run has an `answer_text` for every answered question, while th
 
 The saved runs record commit `3413d7b`, which contained the evaluation implementation used for these runs. I later reset the local commits to review and commit the changes myself. The original run metadata and outputs are preserved unchanged.
 
-Replacement source commit: pending recommit.
+Replacement source commit: e154c5f9332e6f24c09be8cdd15fc7fc8d313652
 
 ### Model and pipeline
 

@@ -486,6 +486,20 @@ def test_anthropic_request_settings():
     assert response.request_id == "req_test" and response.usage["input_tokens"] == 10
 
 
+def test_haiku_request_differs_only_in_model():
+    reply = json.dumps(sql_reply("SELECT 1"))
+    sonnet, haiku = stub_client(reply), stub_client(reply)
+    AnthropicModel(client=sonnet).generate("system prompt", "the question")
+    model = AnthropicModel(model=model_client.EVAL_MODELS["haiku"], client=haiku)
+    model.generate("system prompt", "the question")
+    (sonnet_kwargs,), (haiku_kwargs,) = sonnet.messages.calls, haiku.messages.calls
+    assert model.name == haiku_kwargs["model"] == "claude-haiku-5-5" and model.effort == "medium"
+    assert {**haiku_kwargs, "model": "claude-sonnet-5-5"} == sonnet_kwargs
+    # Haiku 5.5 rejects non-default sampling parameters and prefill, and has no server-side fallback.
+    assert not {"temperature", "top_p", "top_k", "fallbacks", "betas"} & set(haiku_kwargs)
+    assert haiku_kwargs["messages"][-1]["role"] == "user"
+
+
 SENTINEL_KEY = "sk-ant-test-sentinel-not-a-real-key"
 
 
@@ -550,3 +564,4 @@ def test_jsonl_recorder_appends(tmp_path):
 
 def test_model_module_defaults():
     assert model_client.MODEL == "claude-sonnet-5-5" and model_client.EFFORT == "medium"
+    assert model_client.EVAL_MODELS == {"sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5"}

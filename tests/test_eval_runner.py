@@ -443,6 +443,43 @@ def test_only_runs_selected_questions(tmp_path, capsys):
     assert "1 passed, 0 failed, 1 to review" in capsys.readouterr().out
 
 
+@pytest.fixture
+def scripted_live_model(monkeypatch):
+    """Replace the live client with scripted replies under the requested name; records each build."""
+    built = []
+
+    def fake_anthropic_model(**kwargs):
+        built.append(kwargs)
+        questions, _ = run_eval.load_inputs()
+        scripted = run_eval.load_replies(REPLIES_PATH, questions)
+        return FakeModel(scripted.replies, name=kwargs["model"], effort="medium")
+
+    monkeypatch.setattr(run_eval, "AnthropicModel", fake_anthropic_model)
+    return built
+
+
+@pytest.mark.parametrize("args, model_id", [([], "claude-sonnet-5-5"),
+                                            (["--model", "sonnet"], "claude-sonnet-5-5"),
+                                            (["--model", "haiku"], "claude-haiku-5-5")])
+def test_live_model_choice(tmp_path, capsys, scripted_live_model, args, model_id):
+    assert run_eval.main(["--live", *args, "--only", "q01,q14", "--out", str(tmp_path)]) == 0
+    assert scripted_live_model == [{"model": model_id}]
+    [run_dir] = tmp_path.iterdir()
+    summary = json.loads((run_dir / "summary.json").read_text())
+    assert summary["model"] == model_id and summary["mode"] == "live" and summary["effort"] == "medium"
+    assert summary["counts"] == {"pass": 1, "fail": 0, "review": 1}
+    assert f"(model {model_id}," in capsys.readouterr().out
+
+
+def test_model_choice_needs_live(capsys):
+    with pytest.raises(SystemExit):
+        run_eval.main(["--replies", str(REPLIES_PATH), "--model", "haiku"])
+    assert "--model applies only to --live" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        run_eval.main(["--live", "--model", "opus"])
+    assert "invalid choice" in capsys.readouterr().err
+
+
 def test_pending_expectation_is_refused(tmp_path):
     expected = json.loads(run_eval.EXPECTED_PATH.read_text())
     expected["q05"] = {"status": "answered", "reference_ready": False}

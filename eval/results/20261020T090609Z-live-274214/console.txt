@@ -1,0 +1,27 @@
+q01  PASS    answered
+q02  PASS    answered
+q03  PASS    answered
+q04  PASS    answered
+q05  PASS    answered
+q06  PASS    answered
+q07  PASS    answered
+q08  PASS    answered
+q09  PASS    answered
+q10  PASS    answered
+q11  PASS    answered
+q12  PASS    answered
+q13  PASS    answered
+q14  REVIEW  clarification
+      wording: "Performed better" needs a measure. Which do you mean by county performance?
+q15  REVIEW  refused
+      wording: (unknown_field) Credit scores are not in the exposed schema, so I can't compute average credit scores for denied applicants. The data includes denial reasons and loan amounts, but not applicant credit scores.
+q16  REVIEW  refused
+      wording: (outside_coverage) This dataset covers only 2024 records for Los Angeles and Santa Barbara counties, so it cannot count applications from 2023. Zero is not reported for data outside this coverage. You can ask about applications in 2024 for these counties.
+q17  REVIEW  refused
+      wording: (outside_coverage) This dataset only covers Los Angeles County (06037) and Santa Barbara County (06083) for 2024, so it has no Orange County records. I can't report a count for Orange County.
+q18  REVIEW  refused
+      wording: (unsupported_calculation) Rates and percentages are not supported in this version. I can return the count of denied applications that cited credit history (reason code 3), along with the other denial-reason counts, if you'd like.
+
+13 passed, 0 failed, 5 to review (model claude-haiku-5-5, prompt 9f953ba414f8)
+Tokens: input_tokens=374, output_tokens=14,290, cache_creation_input_tokens=4,776, cache_read_input_tokens=81,192
+Saved to /private/tmp/claude-501/-Users-azizzeynalli-hmda-text-to-sql/090777bf-6303-44ad-9afe-dba33d56c203/scratchpad/haiku-runs/main/20261020T090609Z-live-274214

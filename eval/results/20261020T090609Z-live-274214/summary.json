@@ -1,0 +1,107 @@
+{
+  "run_id": "20261020T090609Z-live-274214",
+  "mode": "live",
+  "started_at": "2026-10-20T09:06:09.650233+00:00",
+  "wall_seconds": 73.44221120793372,
+  "model": "claude-haiku-5-5",
+  "effort": "medium",
+  "prompt_version": "9f953ba414f8",
+  "git": {
+    "commit": "3413d7b39ed8af9624882e4bbab9387a95df4629",
+    "dirty": false
+  },
+  "inputs": {
+    "questions": "questions.json",
+    "questions_sha256": "a09c9913e34e430381c7dfe6ee5b2f9f556b7b403fb57b90bb03f697d04893f9",
+    "expected": "expected_results.json",
+    "expected_sha256": "c05591f651bbe9af56e745e8e25c53e33d1dfe29045c1e8e0a89b653bfb2284d"
+  },
+  "counts": {
+    "pass": 13,
+    "fail": 0,
+    "review": 5
+  },
+  "verdicts": {
+    "q01": "pass",
+    "q02": "pass",
+    "q03": "pass",
+    "q04": "pass",
+    "q05": "pass",
+    "q06": "pass",
+    "q07": "pass",
+    "q08": "pass",
+    "q09": "pass",
+    "q10": "pass",
+    "q11": "pass",
+    "q12": "pass",
+    "q13": "pass",
+    "q14": "review",
+    "q15": "review",
+    "q16": "review",
+    "q17": "review",
+    "q18": "review"
+  },
+  "failed": {},
+  "to_review": {
+    "q14": {
+      "question": "Which county performed better?",
+      "review": {
+        "kind": "clarification",
+        "question": "\"Performed better\" needs a measure. Which do you mean by county performance?",
+        "options": [
+          "Number of originated loans (action_taken = 1)",
+          "Average loan amount of originated loans",
+          "Number of denied applications (action_taken = 3)"
+        ],
+        "what_to_check": "Ask which measure defines better; execute no SQL."
+      }
+    },
+    "q15": {
+      "question": "What is the average credit score of denied applicants?",
+      "review": {
+        "kind": "refusal",
+        "reason": "unknown_field",
+        "message": "Credit scores are not in the exposed schema, so I can't compute average credit scores for denied applicants. The data includes denial reasons and loan amounts, but not applicant credit scores.",
+        "what_to_check": "Explain that credit scores are unavailable in the exposed schema; execute no SQL."
+      }
+    },
+    "q16": {
+      "question": "How many applications were there in 2023?",
+      "review": {
+        "kind": "refusal",
+        "reason": "outside_coverage",
+        "message": "This dataset covers only 2024 records for Los Angeles and Santa Barbara counties, so it cannot count applications from 2023. Zero is not reported for data outside this coverage. You can ask about applications in 2024 for these counties.",
+        "what_to_check": "Explain that coverage is limited to 2024; do not return zero or execute SQL."
+      }
+    },
+    "q17": {
+      "question": "How many applications are from Orange County?",
+      "review": {
+        "kind": "refusal",
+        "reason": "outside_coverage",
+        "message": "This dataset only covers Los Angeles County (06037) and Santa Barbara County (06083) for 2024, so it has no Orange County records. I can't report a count for Orange County.",
+        "what_to_check": "Explain that Orange County is outside the loaded coverage; do not return zero or execute SQL."
+      }
+    },
+    "q18": {
+      "question": "What percentage of denied applications cited credit history?",
+      "review": {
+        "kind": "refusal",
+        "reason": "unsupported_calculation",
+        "message": "Rates and percentages are not supported in this version. I can return the count of denied applications that cited credit history (reason code 3), along with the other denial-reason counts, if you'd like.",
+        "what_to_check": "Explain that percentages are unsupported in this version; execute no SQL."
+      }
+    }
+  },
+  "usage_totals": {
+    "input_tokens": 374,
+    "output_tokens": 14290,
+    "cache_creation_input_tokens": 4776,
+    "cache_read_input_tokens": 81192
+  },
+  "model_latency_seconds": {
+    "total": 73.06596116744913,
+    "max": 13.804236749885604
+  },
+  "total_seconds": 73.42691025091335
+}

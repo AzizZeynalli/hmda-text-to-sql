@@ -3,7 +3,9 @@
 Usage:
     .venv/bin/python eval/run_eval.py --replies eval/offline_replies.json   # offline, scripted model
     .venv/bin/python eval/run_eval.py --live                                # one charged API call per question
+    .venv/bin/python eval/run_eval.py --live --model haiku                  # the same, on Claude Haiku 5.5
     options: --only q01,q10   --out DIR (default data/eval_runs)
+             --model sonnet|haiku (with --live only; default sonnet)
              --questions FILE --expected FILE (default questions.json and expected_results.json;
              e.g. supplementary_questions.json and supplementary_expected_results.json)
 
@@ -57,7 +59,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "backend"))
 
-from model_client import AnthropicModel, FakeModel, ModelError  # noqa: E402
+from model_client import EVAL_MODELS, AnthropicModel, FakeModel, ModelError  # noqa: E402
 from pipeline import answer_question  # noqa: E402
 from population import ALL, Population  # noqa: E402
 from prompt import build_prompt_context  # noqa: E402
@@ -599,7 +601,12 @@ def main(argv=None):
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT_DIR, help="directory for run folders")
     parser.add_argument("--questions", type=Path, default=QUESTIONS_PATH, help="questions file")
     parser.add_argument("--expected", type=Path, default=EXPECTED_PATH, help="expected results file")
+    parser.add_argument("--model", choices=sorted(EVAL_MODELS),
+                        help="live model: " + ", ".join(f"{key} = {value}" for key, value in EVAL_MODELS.items())
+                             + " (default sonnet)")
     args = parser.parse_args(argv)
+    if args.model and not args.live:
+        parser.error("--model applies only to --live")
 
     questions, expected = load_inputs(args.questions, args.expected)
     if args.only:
@@ -615,7 +622,7 @@ def main(argv=None):
     context = build_prompt_context(guard.schema)
     if args.live:
         try:
-            model = AnthropicModel()
+            model = AnthropicModel(model=EVAL_MODELS[args.model or "sonnet"])
         except ModelError as error:
             raise SystemExit(f"Error ({error.category}): {error.message}")
     else:

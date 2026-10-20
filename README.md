@@ -69,6 +69,15 @@ See the [supplementary report](eval/results/20261019T193821Z-live-66d8e1/report.
 
 Both evaluations are small, with one run per question. They provide evidence for the tested cases, not a general accuracy or security guarantee.
 
+Both sets were later run once on Claude Haiku 5.5, with the same prompt, guard, scoring and request settings. Results:
+- 16 of 16 numerical passes, with the same values as Sonnet except that Sonnet rounded the s03 mean to cents.
+- No SQL or model failures.
+- All 8 clarification/refusal responses returned the expected status with
+  no SQL and were manually reviewed and accepted, with a wording note on q17.
+- An estimated cost about 9 times lower on the main set and about 10 times lower across both sets.
+
+The Haiku runs happened at different times from the Sonnet runs, so the latency comparison is indicative only. See [docs/model-comparison.md](docs/model-comparison.md).
+
 ## Current limitations
 
 - Written summaries cover three kinds of result, all written by code from the executed rows:
@@ -227,6 +236,9 @@ Recomputes the numerical expected answers (q01–q13 in `eval/questions.json`) f
 
 # live: one charged API call per question (18 in total)
 .venv/bin/python eval/run_eval.py --live
+
+# the same live run on Claude Haiku 5.5 (see docs/model-comparison.md)
+.venv/bin/python eval/run_eval.py --live --model haiku
 ```
 
 Each question in `eval/questions.json` goes through the same pipeline as the app and is scored against `eval/expected_results.json`. One of `--replies` or `--live` is required. Use `--only q01,q10` to run some questions, and `--out DIR` to change where runs are saved (default `data/eval_runs/`).

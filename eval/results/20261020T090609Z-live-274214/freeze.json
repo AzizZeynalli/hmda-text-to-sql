@@ -1,0 +1,14 @@
+{
+  "frozen_at": "2026-10-20T09:06:04.620736+00:00",
+  "commit": "3413d7b39ed8af9624882e4bbab9387a95df4629",
+  "dirty": false,
+  "model": "claude-haiku-5-5",
+  "prompt_version": "9f953ba414f8",
+  "frozen_inputs": {
+    "eval/questions.json": "a09c9913e34e430381c7dfe6ee5b2f9f556b7b403fb57b90bb03f697d04893f9",
+    "eval/expected_results.json": "c05591f651bbe9af56e745e8e25c53e33d1dfe29045c1e8e0a89b653bfb2284d",
+    "eval/supplementary_questions.json": "e9152a55cb38b7b01a1cb300b28625370ef8da7348efdd3e958cc8d3da871680",
+    "eval/supplementary_expected_results.json": "a76573fed80292059be184daeb2821b978ed4d0f59cfe95022f78be885ff1e37"
+  },
+  "dataset_sha256": "13a8440eea7b275b08810d81453ebe47309937e707ab1eae0679dafd6b4f2cf8"
+}

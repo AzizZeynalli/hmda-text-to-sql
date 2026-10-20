@@ -4,6 +4,10 @@ AnthropicModel calls Claude Sonnet 5.5 once per question with the reply schema a
 output format. Retries are off: the SDK's automatic retries are disabled (max_retries=0) and no
 refusal fallback to another model is configured, so every request is exactly one model call.
 
+The evaluation can also run Claude Haiku 5.5 (EVAL_MODELS["haiku"]) with exactly the same request:
+adaptive thinking, effort medium, the same schema and system prompt, no sampling parameters, no
+prefill and no fallback (Haiku 5.5 has no server-side fallback). The app itself stays on Sonnet.
+
 The API key is read only from ANTHROPIC_API_KEY in the repository's .env file and passed straight
 to the SDK client. It is never printed, logged or stored on the result.
 
@@ -20,6 +24,8 @@ ROOT = Path(__file__).resolve().parent.parent
 ENV_PATH = ROOT / ".env"
 
 MODEL = "claude-sonnet-5-5"
+HAIKU_MODEL = "claude-haiku-5-5"
+EVAL_MODELS = {"sonnet": MODEL, "haiku": HAIKU_MODEL}
 EFFORT = "medium"
 MAX_TOKENS = 16_000
 TIMEOUT_SECONDS = 120.0

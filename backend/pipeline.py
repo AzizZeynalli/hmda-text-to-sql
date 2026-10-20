@@ -12,7 +12,8 @@ answer_text is a plain-language summary written by code from the executed rows, 
 shapes with a summary function: denial reasons with reporting-status totals for denied
 applications, denied preapproval requests, or both, and loan amount statistics or record counts (single or by labelled group) for any
 verified population, all records included. Counts and loan amounts are not summarized for queries
-that read denial_reasons, whose joins can repeat records.
+that read denial_reasons, whose joins can repeat records, and their metric columns must be
+supported direct aggregates in a supported query shape (summary_meaning.py), whatever they are named.
 Otherwise it is None and answer_note says why; the rows are still the answer.
 
 Statuses:
@@ -36,6 +37,7 @@ from model_client import ModelError
 from population import PopulationError, check_declared, derive_population
 from reply import ReplyError, SqlReply, parse_reply
 from sql_guard import GuardError
+from summary_meaning import check_metric_columns
 
 
 @dataclass(frozen=True)
@@ -160,27 +162,29 @@ def _run(question, guard, model, context):
         return result, response, response.latency_seconds
 
     result.status = "answered"
-    result.answer_text, result.answer_note = _answer_text(result, validated.tables)
+    result.answer_text, result.answer_note = _answer_text(result, validated)
     return result, response, response.latency_seconds
 
 
 NO_SUMMARY = "No plain-language summary is available for this kind of result yet; see the rows."
 
-# (applies(population, columns, tables), summary function), tried in order; the first that applies
-# writes the summary or explains why it cannot.
+# (applies(population, columns, tables), metric columns to check, summary function), tried in order;
+# the first that applies writes the summary or explains why it cannot.
 SUMMARIES = [
+    # Not yet checked by summary_meaning: the denial result's UNION ALL shape is outside its shapes.
     (lambda population, columns, tables: population.scope == "codes"
-     and population.codes in DENIAL_POPULATIONS and DENIAL_COLUMNS <= columns, summarize_denial_reasons),
+     and population.codes in DENIAL_POPULATIONS and DENIAL_COLUMNS <= columns, (), summarize_denial_reasons),
     # Joins to denial_reasons can repeat records, so counts and amounts over them are not summarized.
     (lambda population, columns, tables: "denial_reasons" not in tables
-     and LOAN_AMOUNT_COLUMNS <= columns, summarize_loan_amounts),
+     and LOAN_AMOUNT_COLUMNS <= columns, LOAN_AMOUNT_COLUMNS, summarize_loan_amounts),
     # A row_type column marks a result made of different kinds of rows (as for denial reasons).
     (lambda population, columns, tables: "denial_reasons" not in tables
-     and any(name in columns for name in COUNT_COLUMNS) and "row_type" not in columns, summarize_counts),
+     and any(name in columns for name in COUNT_COLUMNS) and "row_type" not in columns,
+     COUNT_COLUMNS, summarize_counts),
 ]
 
 
-def _answer_text(result, tables):
+def _answer_text(result, query):
     """(answer_text, answer_note) for an answered query. Never changes the status or the rows."""
     rows = result.result
     population = result.population
@@ -188,9 +192,10 @@ def _answer_text(result, tables):
         return None, NO_SUMMARY
     codes = None if population.scope == "all" else population.codes
     columns = set(rows.columns)
-    for applies, summarize in SUMMARIES:
-        if applies(population, columns, tables):
+    for applies, metrics, summarize in SUMMARIES:
+        if applies(population, columns, query.tables):
             try:
+                check_metric_columns(query.tree, [name for name in metrics if name in columns])
                 return summarize(rows.columns, rows.rows, codes, rows.truncated), None
             except ValueError as error:
                 return None, f"No summary: {error}"

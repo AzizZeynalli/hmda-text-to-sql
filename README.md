@@ -86,6 +86,8 @@ The Haiku runs happened at different times from the Sonnet runs, so the latency 
   - denial reasons for denied applications (action_taken 3), denied preapproval requests (7), or both
 - When a result's meaning is uncertain, it is shown as a table with a fallback note, without a summary. This happens when:
   - the count column is named something other than `record_count` or `application_count`, or the result has both
+  - a count or loan-amount column is not exactly its supported aggregate, whatever it is named. The supported aggregates are `COUNT(*)`, `COUNT(row_id)` or `COUNT(DISTINCT row_id)` over applications, `AVG(loan_amount)` and `MEDIAN(loan_amount)`. A wrapped one, such as `ROUND(AVG(loan_amount), 2)`, isn't supported.
+  - the count or loan-amount query is not a single SELECT from `applications` with only plain label joins. CTEs, subqueries and `UNION` are outside this shape. The denial summary isn't checked this way yet.
   - the result has an extra number, such as a sum, or a group label that is not text
   - groups repeat
   - generic count and loan-amount summaries are skipped when the query
@@ -275,6 +277,7 @@ The whole suite runs offline: it uses a fake model, needs no API key and makes n
 | `tests/test_prompt.py` | the system prompt and its schema descriptions |
 | `tests/test_pipeline.py` | the pipeline end to end with a fake model, checked against the reference values |
 | `tests/test_answer_text.py` | summaries written from result rows |
+| `tests/test_summary_meaning.py` | summaries only for supported metric expressions: accepted aggregates under any table alias, misleading column aliases, computed metrics and unsupported query shapes fall back with the rows kept |
 | `tests/test_frontend_serving.py` | serving the built UI: `/`, assets, API routes and 405s alongside it, JSON 404 for unknown `/api/` paths, and API-only startup without a build (uses a stand-in build, so it does not need `npm run build`) |
 | `tests/test_eval_runner.py` | the evaluation runner: the scripted offline run passes and saves every outcome; wrong populations, values, order, missing or extra rows, SQL for unanswerable questions and model errors are caught |
 | `tests/test_api.py` | the HTTP API: response for each status, input validation, the concurrency limit (503, slots freed after errors), JSON-safe numbers, and the startup wiring in `scripts/serve.py` |
